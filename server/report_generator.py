@@ -603,6 +603,130 @@ def get_strata_at_depth(bh_logs: List[Dict[str, Any]], depth: float) -> str:
     return last.get("soilType") or last.get("description") or "Soil"
 
 
+def _decode_base64_to_png_buffer(b64_str: Optional[str]) -> Optional[tuple]:
+    """Decodes a base64 image string/data URL into (BytesIO PNG buffer, orig_w, orig_h)."""
+    if not b64_str or not isinstance(b64_str, str):
+        return None
+    raw = b64_str.strip()
+    if not raw:
+        return None
+    if "," in raw and raw.lower().startswith("data:"):
+        raw = raw.split(",", 1)[1].strip()
+    try:
+        img_bytes = base64.b64decode(raw, validate=False)
+        pil_img = PILImage.open(io.BytesIO(img_bytes))
+        pil_img.load()
+    except Exception:
+        return None
+    orig_w, orig_h = pil_img.size
+    if orig_w <= 0 or orig_h <= 0:
+        return None
+    if pil_img.mode in ("RGBA", "LA") or (pil_img.mode == "P" and "transparency" in pil_img.info):
+        rgba = pil_img.convert("RGBA")
+        bg = PILImage.new("RGB", rgba.size, (255, 255, 255))
+        bg.paste(rgba, mask=rgba.split()[3])
+        pil_img = bg
+    elif pil_img.mode != "RGB":
+        pil_img = pil_img.convert("RGB")
+    out_buf = io.BytesIO()
+    pil_img.save(out_buf, format="PNG")
+    out_buf.seek(0)
+    return out_buf, orig_w, orig_h
+
+
+def build_site_photo_entries(raw_photos: Any) -> List[Dict[str, Any]]:
+    """Normalizes and decodes uploaded site photos into ready-to-render report entries."""
+    if not isinstance(raw_photos, list):
+        return []
+    entries = []
+    for item in raw_photos:
+        b64_val = None
+        caption = ""
+        if isinstance(item, str):
+            b64_val = item
+        elif isinstance(item, dict):
+            b64_val = (
+                item.get("image")
+                or item.get("dataUrl")
+                or item.get("url")
+                or item.get("src")
+                or item.get("base64")
+            )
+            caption = str(
+                item.get("caption")
+                or item.get("description")
+                or item.get("details")
+                or item.get("label")
+                or ""
+            ).strip()
+        decoded = _decode_base64_to_png_buffer(b64_val)
+        if decoded is not None:
+            out_buf, orig_w, orig_h = decoded
+            entries.append({
+                "buffer": out_buf,
+                "orig_w": orig_w,
+                "orig_h": orig_h,
+                "caption": caption,
+            })
+    return entries
+
+
+def build_site_photo_slot_flowable(photo_entry: Dict[str, Any], fig_idx: int, styles: Dict[str, Any]) -> Table:
+    """Builds one horizontally centered photo + centered caption slot (2 slots per portrait page)."""
+    frame_w = USABLE_P_WIDTH - 12
+    img_row_h = 292
+    cap_row_h = 68
+    max_img_w = 420.0
+    max_img_h = 280.0
+
+    orig_w = float(photo_entry["orig_w"])
+    orig_h = float(photo_entry["orig_h"])
+    scale = min(max_img_w / orig_w, max_img_h / orig_h)
+    draw_w = orig_w * scale
+    draw_h = orig_h * scale
+
+    rl_img = Image(photo_entry["buffer"], width=draw_w, height=draw_h)
+    rl_img.hAlign = "CENTER"
+
+    caption_text = photo_entry.get("caption") or ""
+    if caption_text:
+        caption_html = f"<b>Image {fig_idx}: {escape(caption_text)}</b>"
+    else:
+        caption_html = f"<b>Image {fig_idx}</b>"
+
+    cap_style = ParagraphStyle(
+        "SitePhotoCaptionCentered",
+        parent=styles["PhotoCaption"],
+        alignment=1,
+        spaceBefore=0,
+        spaceAfter=0,
+        leading=12.5,
+    )
+
+    slot_table = Table(
+        [
+            [rl_img],
+            [Paragraph(caption_html, cap_style)],
+        ],
+        colWidths=[frame_w],
+        rowHeights=[img_row_h, cap_row_h],
+    )
+    slot_table.setStyle(
+        TableStyle([
+            ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+            ("VALIGN", (0, 0), (0, 0), "MIDDLE"),
+            ("VALIGN", (0, 1), (0, 1), "TOP"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 0),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+            ("TOPPADDING", (0, 0), (0, 0), 4),
+            ("BOTTOMPADDING", (0, 0), (0, 0), 4),
+            ("TOPPADDING", (0, 1), (0, 1), 6),
+            ("BOTTOMPADDING", (0, 1), (0, 1), 4),
+        ])
+    )
+    return slot_table
+
+
 def build_site_layout_page_flowable(site_layout_b64: Optional[str]) -> Optional[Table]:
     """Builds a full-frame centered flowable for the uploaded job site layout base64 image."""
     if not site_layout_b64 or not isinstance(site_layout_b64, str):
@@ -664,6 +788,298 @@ def build_site_layout_page_flowable(site_layout_b64: Optional[str]) -> Optional[
         ])
     )
     return centered_table
+
+
+_IS6403_BCF_ROWS = [
+    (0.0, 5.14, 1.00, 0.00),
+    (5.0, 6.49, 1.57, 0.45),
+    (10.0, 8.35, 2.47, 1.22),
+    (15.0, 10.98, 3.94, 2.65),
+    (20.0, 14.83, 6.40, 5.39),
+    (25.0, 20.72, 10.66, 10.88),
+    (30.0, 30.14, 18.40, 22.40),
+    (35.0, 46.12, 33.30, 48.03),
+    (40.0, 75.31, 64.20, 109.41),
+    (45.0, 138.88, 134.88, 271.76),
+    (50.0, 266.89, 319.07, 762.89),
+]
+
+_IS8009_FOOTING_WIDTHS = [1.5, 2.0, 3.0, 4.0, 5.0, 6.0]
+_IS8009_SETTLEMENT_DATA = [
+    (5.0, [0.12, 0.14, 0.16, 0.17, 0.18, 0.18]),
+    (10.0, [0.03, 0.032, 0.037, 0.039, 0.04, 0.04]),
+    (15.0, [0.017, 0.018, 0.021, 0.022, 0.023, 0.023]),
+    (20.0, [0.013, 0.014, 0.016, 0.016, 0.017, 0.017]),
+    (25.0, [0.009, 0.01, 0.012, 0.013, 0.014, 0.014]),
+    (30.0, [0.0075, 0.008, 0.009, 0.0094, 0.01, 0.01]),
+    (35.0, [0.006, 0.0068, 0.0075, 0.008, 0.0082, 0.0085]),
+    (40.0, [0.0054, 0.0059, 0.0065, 0.0069, 0.007, 0.007]),
+    (45.0, [None, 0.0054, 0.0058, 0.006, 0.0061, 0.0062]),
+    (50.0, [None, 0.0048, 0.0052, 0.0055, 0.0057, 0.0058]),
+    (55.0, [None, 0.0043, 0.0047, 0.0049, 0.005, 0.005]),
+    (60.0, [None, 0.0038, 0.0042, 0.0045, 0.0046, 0.0046]),
+]
+_IS8009_FOX_CURVES = [
+    (1.0, [(0.0, 1.0), (0.2, 0.94), (0.4, 0.87), (0.6, 0.81), (0.8, 0.76), (1.0, 0.72), (1.2, 0.67), (1.4, 0.62), (1.6, 0.57), (1.8, 0.53), (2.0, 0.5)]),
+    (9.0, [(0.0, 1.0), (0.2, 0.91), (0.4, 0.83), (0.6, 0.77), (0.8, 0.73), (1.0, 0.72), (1.2, 0.7), (1.4, 0.67), (1.6, 0.63), (1.8, 0.58), (2.0, 0.5)]),
+    (25.0, [(0.0, 1.0), (0.2, 0.88), (0.4, 0.8), (0.6, 0.75), (0.8, 0.72), (1.0, 0.72), (1.2, 0.71), (1.4, 0.69), (1.6, 0.66), (1.8, 0.61), (2.0, 0.5)]),
+    (100.0, [(0.0, 1.0), (0.2, 0.85), (0.4, 0.77), (0.6, 0.73), (0.8, 0.72), (1.0, 0.72), (1.2, 0.71), (1.4, 0.68), (1.6, 0.63), (1.8, 0.58), (2.0, 0.5)]),
+]
+
+
+def _parse_float(val: Any) -> Optional[float]:
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        return None if math.isnan(val) or math.isinf(val) else float(val)
+    s = str(val).strip()
+    if not s or s.lower() in ("-", "na", "n/a", "null", "none"):
+        return None
+    try:
+        v = float(s)
+        return None if math.isnan(v) or math.isinf(v) else v
+    except ValueError:
+        return None
+
+
+def _interp_pts(pts: List[tuple], x: float) -> Optional[float]:
+    if len(pts) < 2:
+        return None
+    if x <= pts[0][0]:
+        x0, y0 = pts[0]
+        x1, y1 = pts[1]
+        return y0 if x1 == x0 else y0 + ((x - x0) * (y1 - y0)) / (x1 - x0)
+    if x >= pts[-1][0]:
+        x0, y0 = pts[-2]
+        x1, y1 = pts[-1]
+        return y1 if x1 == x0 else y0 + ((x - x0) * (y1 - y0)) / (x1 - x0)
+    for i in range(len(pts) - 1):
+        x0, y0 = pts[i]
+        x1, y1 = pts[i + 1]
+        if x0 <= x <= x1:
+            return y0 if x1 == x0 else y0 + ((x - x0) * (y1 - y0)) / (x1 - x0)
+    return None
+
+
+def _compute_is8009_sf(n_val: float, b_val: float) -> Optional[float]:
+    if n_val <= 0 or b_val <= 0:
+        return None
+    widths = _IS8009_FOOTING_WIDTHS
+    b_c = min(b_val, widths[-1])
+    b_li = len(widths) - 2
+    for i in range(len(widths) - 1):
+        if widths[i] <= b_c <= widths[i + 1]:
+            b_li = i
+            break
+    if b_c <= widths[0]:
+        b_li = 0
+    b_hi = min(b_li + 1, len(widths) - 1)
+    b0, b1 = widths[b_li], widths[b_hi]
+
+    n_rows = [r[0] for r in _IS8009_SETTLEMENT_DATA]
+    n_li = 0
+    for i in range(len(n_rows) - 1):
+        if n_rows[i] <= n_val <= n_rows[i + 1]:
+            n_li = i
+            break
+    if n_val <= n_rows[0]:
+        n_li = 0
+    if n_val >= n_rows[-1]:
+        n_li = len(n_rows) - 2
+    n_hi = min(n_li + 1, len(n_rows) - 1)
+
+    v00, v01 = _IS8009_SETTLEMENT_DATA[n_li][1][b_li], _IS8009_SETTLEMENT_DATA[n_li][1][b_hi]
+    v10, v11 = _IS8009_SETTLEMENT_DATA[n_hi][1][b_li], _IS8009_SETTLEMENT_DATA[n_hi][1][b_hi]
+    r0 = v00 + ((b_c - b0) / (b1 - b0)) * (v01 - v00) if (v00 is not None and v01 is not None and b0 != b1) else (v00 if v00 is not None else v01)
+    r1 = v10 + ((b_c - b0) / (b1 - b0)) * (v11 - v10) if (v10 is not None and v11 is not None and b0 != b1) else (v10 if v10 is not None else v11)
+    if r0 is None or r1 is None:
+        return None
+    n0, n1 = n_rows[n_li], n_rows[n_hi]
+    return r0 if n0 == n1 else r0 + ((n_val - n0) / (n1 - n0)) * (r1 - r0)
+
+
+def _compute_is8009_if(d_val: float, l_val: float, b_val: float) -> Optional[float]:
+    if l_val <= 0 or b_val <= 0:
+        return None
+    sqrt_lb = math.sqrt(l_val * b_val)
+    if sqrt_lb <= 0:
+        return None
+    dr = min(d_val / sqrt_lb, 2.0)
+    lb_r = max(1.0, min(100.0, l_val / b_val))
+    lo = len(_IS8009_FOX_CURVES) - 2
+    for i in range(len(_IS8009_FOX_CURVES) - 1):
+        if _IS8009_FOX_CURVES[i][0] <= lb_r <= _IS8009_FOX_CURVES[i + 1][0]:
+            lo = i
+            break
+    hi = min(lo + 1, len(_IS8009_FOX_CURVES) - 1)
+    if_lo = _interp_pts(_IS8009_FOX_CURVES[lo][1], dr)
+    if_hi = _interp_pts(_IS8009_FOX_CURVES[hi][1], dr)
+    if if_lo is None or if_hi is None:
+        return None
+    lb0, lb1 = _IS8009_FOX_CURVES[lo][0], _IS8009_FOX_CURVES[hi][0]
+    t = 0.0 if lb1 == lb0 else (lb_r - lb0) / (lb1 - lb0)
+    return if_lo + t * (if_hi - if_lo)
+
+
+def compute_soil_sbc_sample(sample_sbc: Dict[str, Any]) -> Dict[str, Any]:
+    """Computes IS 6403:1981 & IS 8009-1 soil SBC values dynamically from sample_sbc inputs."""
+    sbc = sample_sbc if isinstance(sample_sbc, dict) else {}
+
+    b_val = _parse_float(sbc.get("sbcB"))
+    shape = str(sbc.get("sbcShape") or "rectangle").strip().lower()
+    l_raw = _parse_float(sbc.get("sbcL"))
+    if b_val is not None:
+        if shape in ("square", "circle"):
+            l_val = b_val
+        elif shape == "strip":
+            l_val = 100.0 * b_val
+        else:
+            l_val = l_raw
+    else:
+        l_val = l_raw
+
+    d_val = _parse_float(sbc.get("sbcD") if sbc.get("sbcD") not in (None, "") else sbc.get("depthFromGL"))
+    ds_val = _parse_float(sbc.get("sbcDs")) or 0.0
+    gamma_val = _parse_float(sbc.get("sbcGamma"))
+    n_val = _parse_float(sbc.get("sbcN") if sbc.get("sbcN") not in (None, "") else sbc.get("fieldNValue"))
+    nr_val = _parse_float(sbc.get("computedNR"))
+    if nr_val is None and n_val is not None:
+        corr_type = str(sbc.get("sbcCorrectionType") or "none").strip().lower()
+        nr_val = (n_val + 15.0) / 2.0 if corr_type == "dilatency" else n_val
+    phi_val = _parse_float(sbc.get("sbcPhi"))
+    c_val = _parse_float(sbc.get("sbcC"))
+    alpha_val = _parse_float(sbc.get("sbcAlpha"))
+    fos_val = _parse_float(sbc.get("sbcFos") if sbc.get("sbcFos") not in (None, "") else sbc.get("fos"))
+    footing_type = str(sbc.get("sbcFootingType") or "isolated").strip().lower()
+    allow_s_mm = 50 if footing_type == "raft" else 25
+
+    gamma_sub = max(0.0, gamma_val - 10.0) if gamma_val is not None else None
+    df_val = max(0.0, d_val - ds_val) if d_val is not None else None
+    q_val = gamma_sub * df_val if (gamma_sub is not None and df_val is not None) else None
+
+    stored_w = _parse_float(sbc.get("computedWPrime") if sbc.get("computedWPrime") not in (None, "") else sbc.get("sbcWPrime"))
+    w_prime = stored_w if stored_w is not None else ((0.75 if q_val > 200.0 else 0.5) if q_val is not None else None)
+
+    nc_pts = [(r[0], r[1]) for r in _IS6403_BCF_ROWS]
+    nq_pts = [(r[0], r[2]) for r in _IS6403_BCF_ROWS]
+    ng_pts = [(r[0], r[3]) for r in _IS6403_BCF_ROWS]
+
+    phi_prime = math.degrees(math.atan(0.67 * math.tan(math.radians(phi_val)))) if phi_val is not None else None
+    nc = _interp_pts(nc_pts, phi_val) if phi_val is not None else None
+    nq = _interp_pts(nq_pts, phi_val) if phi_val is not None else None
+    ng = _interp_pts(ng_pts, phi_val) if phi_val is not None else None
+    nc_p = _interp_pts(nc_pts, phi_prime) if phi_prime is not None else None
+    nq_p = _interp_pts(nq_pts, phi_prime) if phi_prime is not None else None
+    ng_p = _interp_pts(ng_pts, phi_prime) if phi_prime is not None else None
+
+    ratio = (b_val / l_val) if (b_val is not None and l_val is not None and l_val > 0) else None
+    sc = 1.3 if shape in ("square", "circle") else (1.0 + 0.2 * ratio if ratio is not None else None)
+    sq = 1.2 if shape in ("square", "circle") else (1.0 + 0.2 * ratio if ratio is not None else None)
+    sg = 0.8 if shape == "square" else (0.6 if shape == "circle" else (1.0 - 0.4 * ratio if ratio is not None else None))
+
+    tan_t = math.tan(math.radians(45.0 + phi_val / 2.0)) if (phi_val is not None and b_val is not None and b_val > 0 and d_val is not None) else None
+    dfb_r = (d_val / b_val) if (b_val is not None and b_val > 0 and d_val is not None) else None
+    dc = (1.0 + 0.2 * dfb_r * tan_t) if (tan_t is not None and dfb_r is not None) else None
+    dq_dg = (1.0 if phi_val <= 10.0 else 1.0 + 0.1 * dfb_r * tan_t) if (tan_t is not None and dfb_r is not None and phi_val is not None) else None
+    ic = ((1.0 - alpha_val / 90.0) ** 2) if alpha_val is not None else None
+    iq = ic
+    ig = ((1.0 - alpha_val / phi_val) ** 2) if (alpha_val is not None and phi_val is not None and phi_val != 0) else None
+
+    regime = None
+    if phi_val is not None:
+        if phi_val <= 28.0:
+            regime = "local"
+        elif phi_val >= 36.0:
+            regime = "general"
+        else:
+            regime = "intermediate"
+
+    qd_calc = None
+    if all(v is not None for v in (c_val, q_val, gamma_val, b_val, w_prime, nc, nq, ng, nc_p, nq_p, ng_p, sc, sq, sg, dc, dq_dg, ic, iq, ig)):
+        qd_local = (
+            (2.0 / 3.0) * c_val * nc_p * sc * dc * ic
+            + q_val * (nq_p - 1.0) * sq * dq_dg * iq
+            + 0.5 * gamma_val * b_val * ng_p * sg * dq_dg * ig * w_prime
+        )
+        qd_general = (
+            c_val * nc * sc * dc * ic
+            + q_val * (nq - 1.0) * sq * dq_dg * iq
+            + 0.5 * gamma_val * b_val * ng * sg * dq_dg * ig * w_prime
+        )
+        if regime == "local":
+            qd_calc = qd_local
+        elif regime == "general":
+            qd_calc = qd_general
+        else:
+            qd_calc = 0.5 * (qd_local + qd_general)
+
+    stored_qs = _parse_float(sbc.get("computedQs"))
+    stored_qd = _parse_float(sbc.get("computedQd") if sbc.get("computedQd") not in (None, "") else sbc.get("qd"))
+
+    qd_val = stored_qd if stored_qd is not None else qd_calc
+    if qd_val is None and stored_qs is not None and fos_val is not None and fos_val > 0:
+        qd_val = stored_qs * fos_val
+
+    qs_val = stored_qs if stored_qs is not None else (qd_val / fos_val if (qd_val is not None and fos_val is not None and fos_val > 0) else None)
+
+    # Part 2: Settlement Criteria (IS:8009-1)
+    rigidity = 0.80
+    nr_clamped = min(60.0, max(5.0, nr_val)) if nr_val is not None else None
+    sf_val = _compute_is8009_sf(nr_clamped, b_val) if (nr_clamped is not None and b_val is not None) else None
+    if_val = _compute_is8009_if(d_val, l_val, b_val) if (d_val is not None and l_val is not None and b_val is not None) else None
+    si_mm = (sf_val * if_val * rigidity * 1000.0) if (sf_val is not None and if_val is not None) else None
+    qa_calc = ((allow_s_mm / si_mm) * 98.1) if (si_mm is not None and si_mm > 0) else None
+    stored_qa = _parse_float(sbc.get("computedQa"))
+    qa_val = stored_qa if stored_qa is not None else qa_calc
+
+    d_over_sqrt_lb = (d_val / math.sqrt(l_val * b_val)) if (d_val is not None and l_val is not None and b_val is not None and l_val * b_val > 0) else None
+    l_over_b = (l_val / b_val) if (l_val is not None and b_val is not None and b_val > 0) else None
+
+    return {
+        "b": b_val,
+        "l": l_val,
+        "d": d_val,
+        "df": df_val,
+        "shape": shape,
+        "footing_type": footing_type,
+        "allow_s_mm": allow_s_mm,
+        "gamma": gamma_val,
+        "gamma_sub": gamma_sub,
+        "q": q_val,
+        "w_prime": w_prime,
+        "n": n_val,
+        "nr": nr_val,
+        "phi": phi_val,
+        "phi_prime": phi_prime,
+        "c": c_val,
+        "alpha": alpha_val,
+        "fos": fos_val,
+        "regime": regime,
+        "nc": nc,
+        "nq": nq,
+        "ng": ng,
+        "nc_p": nc_p,
+        "nq_p": nq_p,
+        "ng_p": ng_p,
+        "sc": sc,
+        "sq": sq,
+        "sg": sg,
+        "dc": dc,
+        "dq": dq_dg,
+        "dg": dq_dg,
+        "ic": ic,
+        "iq": iq,
+        "ig": ig,
+        "qd": qd_val,
+        "qs": qs_val,
+        "sf": sf_val,
+        "if_val": if_val,
+        "rigidity": rigidity,
+        "si_mm": si_mm,
+        "qa": qa_val,
+        "d_over_sqrt_lb": d_over_sqrt_lb,
+        "l_over_b": l_over_b,
+    }
 
 
 def has_pile_recommendation(form_data: Dict[str, Any]) -> bool:
@@ -856,6 +1272,11 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
         else "<b>Annexure III: Sample Calculation for Safe Bearing Capacity</b>"
     )
 
+    decoded_site_photos = build_site_photo_entries(
+        form_data.get("sitePhotos") or form_data.get("site_photos") or []
+    )
+    has_site_photos = len(decoded_site_photos) > 0
+
     index_rows = [
         index_header,
         index_cols,
@@ -871,8 +1292,11 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
         ["", Paragraph(annexure_i_index_label, styles["TableCellBoldLeft"]), Paragraph("<b>10</b>", styles["TableCellBoldCenter"])],
         ["", Paragraph("<b>Annexure II: Summary of Lab Test Results</b>", styles["TableCellBoldLeft"]), Paragraph("<b>16</b>", styles["TableCellBoldCenter"])],
         ["", Paragraph(annexure_iii_index_label, styles["TableCellBoldLeft"]), Paragraph("<b>18</b>", styles["TableCellBoldCenter"])],
-        ["", Paragraph("<b>Annexure IV: Samples/ Cores & Site Photographs</b>", styles["TableCellBoldLeft"]), Paragraph("<b>21</b>", styles["TableCellBoldCenter"])],
     ]
+    if has_site_photos:
+        index_rows.append(
+            ["", Paragraph("<b>Annexure IV: Samples/ Cores &amp; Site Photographs</b>", styles["TableCellBoldLeft"]), Paragraph("<b>21</b>", styles["TableCellBoldCenter"])]
+        )
 
     t_index = Table(index_rows, colWidths=[45, 360, 65])
     t_index.setStyle(
@@ -2273,26 +2697,43 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
         else location_short
     )
 
-    c_b = float(sample_sbc.get("sbcB") or 2.0)
-    c_l = float(sample_sbc.get("sbcL") or c_b)
-    c_df = float(sample_sbc.get("sbcD") or sample_sbc.get("depthFromGL") or 2.5)
-    c_n = str(sample_sbc.get("sbcN") or sample_sbc.get("fieldNValue") or "50")
-    c_c = str(sample_sbc.get("sbcC") or "0.2")
-    c_phi = str(sample_sbc.get("sbcPhi") or "30.5")
-    c_gamma = str(sample_sbc.get("sbcGamma") or "1.9")
+    calc = compute_soil_sbc_sample(sample_sbc)
+
+    def _fmt_num(val: Optional[float], dec: int = 2, suffix: str = "") -> str:
+        if val is None:
+            return "-"
+        return f"{val:.{dec}f}{suffix}"
+
+    def _fmt_g(val: Optional[float]) -> str:
+        if val is None:
+            return "-"
+        return f"{val:g}"
+
+    c_b = calc["b"]
+    c_l = calc["l"]
+    c_df = calc["df"] if calc["df"] is not None else calc["d"]
+    c_d = calc["d"]
+    c_n_str = _fmt_g(calc["n"])
+    c_nr_str = _fmt_num(calc["nr"], 2) if (calc["nr"] is not None and calc["nr"] != calc["n"]) else _fmt_g(calc["nr"])
+    c_c_str = _fmt_g(calc["c"])
+    c_phi_str = _fmt_g(calc["phi"])
+    c_gamma_str = _fmt_g(calc["gamma"])
     c_strata = get_strata_at_depth(
         borehole_logs[sample_bh_idx] if sample_bh_idx < len(borehole_logs) else [],
-        c_df,
+        c_d if c_d is not None else 0.0,
     )
-    c_qs = sample_sbc.get("computedQs") or 259.8
-    c_qa = sample_sbc.get("computedQa") or 1227.0
+    c_qs = calc["qs"]
+    c_qd = calc["qd"]
+    c_qa = calc["qa"]
+    c_fos = calc["fos"]
+    c_w_prime = calc["w_prime"]
 
     calc_meta = [
         ("Structure", f": {escape(sample_structure)}", "Strata Description", f"= {escape(c_strata)}"),
-        ("Location", f": {escape(sample_location)}", "Standard Penetration Number (N) from SPT Test", f"= {escape(c_n)}"),
-        ("Borehole No.", f": {sample_bh_label}", "Corrected standard Penetration Number (N)", f"= {escape(c_n)}"),
-        ("Depth from GL", f": {c_df:.1f} m", "Considered Cohesion (C)", f"= {escape(c_c)} t/m²"),
-        ("", "", "Considered Angle of internal friction (Ø)", f"= {escape(c_phi)} Deg"),
+        ("Location", f": {escape(sample_location)}", "Standard Penetration Number (N) from SPT Test", f"= {escape(c_n_str)}"),
+        ("Borehole No.", f": {sample_bh_label}", "Corrected standard Penetration Number (N)", f"= {escape(c_nr_str)}"),
+        ("Depth from GL", f": {_fmt_num(c_d, 2, ' m')}", "Considered Cohesion (C)", f"= {escape(c_c_str)} kN/m&sup2;" if calc["c"] is not None else "= -"),
+        ("", "", "Considered Angle of internal friction (&Oslash;)", f"= {escape(c_phi_str)} Deg" if calc["phi"] is not None else "= -"),
     ]
     t_calc_meta = Table([[
         Paragraph(f"<b>{k1}</b>", styles["TableCellBoldLeft"]),
@@ -2308,31 +2749,47 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
     story.append(t_calc_meta)
     story.append(Spacer(1, 6))
 
-    story.append(Paragraph("<b>As 28&deg; &le; &Oslash; &le; 36&deg; it is Intermediate Shear failure.</b>", styles["BodyJustified"]))
-    story.append(Paragraph("In case of Intermediate Shear Failure, the net ultimate bearing capacity is given by:", styles["BodyJustified"]))
-    formula_str = (
-        "<b>q<sub>d</sub> = 1/2 {[C N<sub>c</sub> s<sub>c</sub> d<sub>c</sub> i<sub>c</sub> + &gamma; D<sub>f</sub> (N<sub>q</sub> – 1) s<sub>q</sub> d<sub>q</sub> i<sub>q</sub> + 0.5 &gamma; B N<sub>&gamma;</sub> s<sub>&gamma;</sub> d<sub>&gamma;</sub> i<sub>&gamma;</sub> W']<br/>"
-        "&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;+ [2/3 C N'<sub>c</sub> s<sub>c</sub> d<sub>c</sub> i<sub>c</sub> + &gamma; D<sub>f</sub> (N'<sub>q</sub> – 1) s<sub>q</sub> d<sub>q</sub> i<sub>q</sub> + 0.5 &gamma; B N'<sub>&gamma;</sub> s<sub>&gamma;</sub> d<sub>&gamma;</sub> i<sub>&gamma;</sub> W']}</b>"
-    )
+    regime = calc["regime"]
+    if regime == "local":
+        story.append(Paragraph("<b>As &Oslash; &le; 28&deg; it is Local Shear failure.</b>", styles["BodyJustified"]))
+        story.append(Paragraph("In case of Local Shear Failure, the net ultimate bearing capacity is given by:", styles["BodyJustified"]))
+        formula_str = (
+            "<b>q<sub>d</sub> = 2/3 C N'<sub>c</sub> s<sub>c</sub> d<sub>c</sub> i<sub>c</sub> + q (N'<sub>q</sub> &ndash; 1) s<sub>q</sub> d<sub>q</sub> i<sub>q</sub> + 0.5 &gamma; B N'<sub>&gamma;</sub> s<sub>&gamma;</sub> d<sub>&gamma;</sub> i<sub>&gamma;</sub> W'</b>"
+        )
+    elif regime == "general":
+        story.append(Paragraph("<b>As &Oslash; &ge; 36&deg; it is General Shear failure.</b>", styles["BodyJustified"]))
+        story.append(Paragraph("In case of General Shear Failure, the net ultimate bearing capacity is given by:", styles["BodyJustified"]))
+        formula_str = (
+            "<b>q<sub>d</sub> = C N<sub>c</sub> s<sub>c</sub> d<sub>c</sub> i<sub>c</sub> + q (N<sub>q</sub> &ndash; 1) s<sub>q</sub> d<sub>q</sub> i<sub>q</sub> + 0.5 &gamma; B N<sub>&gamma;</sub> s<sub>&gamma;</sub> d<sub>&gamma;</sub> i<sub>&gamma;</sub> W'</b>"
+        )
+    else:
+        story.append(Paragraph("<b>As 28&deg; &lt; &Oslash; &lt; 36&deg; it is Intermediate Shear failure.</b>", styles["BodyJustified"]))
+        story.append(Paragraph("In case of Intermediate Shear Failure, the net ultimate bearing capacity is given by:", styles["BodyJustified"]))
+        formula_str = (
+            "<b>q<sub>d</sub> = 1/2 {[C N<sub>c</sub> s<sub>c</sub> d<sub>c</sub> i<sub>c</sub> + q (N<sub>q</sub> &ndash; 1) s<sub>q</sub> d<sub>q</sub> i<sub>q</sub> + 0.5 &gamma; B N<sub>&gamma;</sub> s<sub>&gamma;</sub> d<sub>&gamma;</sub> i<sub>&gamma;</sub> W']<br/>"
+            "&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;+ [2/3 C N'<sub>c</sub> s<sub>c</sub> d<sub>c</sub> i<sub>c</sub> + q (N'<sub>q</sub> &ndash; 1) s<sub>q</sub> d<sub>q</sub> i<sub>q</sub> + 0.5 &gamma; B N'<sub>&gamma;</sub> s<sub>&gamma;</sub> d<sub>&gamma;</sub> i<sub>&gamma;</sub> W']}</b>"
+        )
     story.append(Paragraph(formula_str, styles["BodyJustified"]))
     story.append(Spacer(1, 6))
 
+    footing_label = "Raft" if calc["footing_type"] == "raft" else "Isolated"
+    shape_label = calc["shape"].capitalize() if calc["shape"] else "-"
+    alpha_str = _fmt_g(calc["alpha"])
+
     param_table_rows = [
         [Paragraph("<b>Description</b>", styles["TableHeaderCenter"]), Paragraph("<b>Unit</b>", styles["TableHeaderCenter"]), Paragraph("<b>Value</b>", styles["TableHeaderCenter"])],
-        [Paragraph("Type of open foundation", styles["TableCellLeft"]), Paragraph("-", styles["TableCellCenter"]), Paragraph("Isolated", styles["TableCellCenter"])],
-        [Paragraph("Shape of open foundation", styles["TableCellLeft"]), Paragraph("-", styles["TableCellCenter"]), Paragraph("Square", styles["TableCellCenter"])],
-        [Paragraph("Width of foundation (B)", styles["TableCellLeft"]), Paragraph("m", styles["TableCellCenter"]), Paragraph(f"{c_b:.2f}*", styles["TableCellCenter"])],
-        [Paragraph("Length of foundation (L)", styles["TableCellLeft"]), Paragraph("m", styles["TableCellCenter"]), Paragraph(f"{c_l:.2f}*", styles["TableCellCenter"])],
-        [Paragraph("Angle of inclination of open foundation (&alpha;)", styles["TableCellLeft"]), Paragraph("Deg", styles["TableCellCenter"]), Paragraph("0", styles["TableCellCenter"])],
-        [Paragraph("Depth of base of open foundation below the scour level(D<sub>f</sub>)", styles["TableCellLeft"]), Paragraph("m", styles["TableCellCenter"]), Paragraph(f"{c_df:.2f}", styles["TableCellCenter"])],
-        [Paragraph("Depth of the G.W.L. (D<sub>w</sub>)", styles["TableCellLeft"]), Paragraph("m", styles["TableCellCenter"]), Paragraph("0**", styles["TableCellCenter"])],
-        [Paragraph("Depth of shear zone below foundation base", styles["TableCellLeft"]), Paragraph("m", styles["TableCellCenter"]), Paragraph("1.7", styles["TableCellCenter"])],
-        [Paragraph("Cohesion of bearing soil (C)", styles["TableCellLeft"]), Paragraph("t/m&sup2;", styles["TableCellCenter"]), Paragraph(c_c, styles["TableCellCenter"])],
-        [Paragraph("Angle of internal friction of bearing soil considered (&phi;)", styles["TableCellLeft"]), Paragraph("Deg", styles["TableCellCenter"]), Paragraph(c_phi, styles["TableCellCenter"])],
-        [Paragraph("Reduced Angle of internal friction of bearing soil considered (&Oslash;')", styles["TableCellLeft"]), Paragraph("Deg", styles["TableCellCenter"]), Paragraph("22.00", styles["TableCellCenter"])],
-        [Paragraph("Bulk unit weight of bearing soil layer (&gamma;)", styles["TableCellLeft"]), Paragraph("t/m&sup3;", styles["TableCellCenter"]), Paragraph(c_gamma, styles["TableCellCenter"])],
-        [Paragraph("Effective unit weight of bearing soil layer (&gamma;<sub>sub</sub>)", styles["TableCellLeft"]), Paragraph("t/m&sup3;", styles["TableCellCenter"]), Paragraph("0.90", styles["TableCellCenter"])],
-        [Paragraph("Effective overburden pressure at base of foundation (q)", styles["TableCellLeft"]), Paragraph("t/m&sup2;", styles["TableCellCenter"]), Paragraph("2.25", styles["TableCellCenter"])],
+        [Paragraph("Type of open foundation", styles["TableCellLeft"]), Paragraph("-", styles["TableCellCenter"]), Paragraph(footing_label, styles["TableCellCenter"])],
+        [Paragraph("Shape of open foundation", styles["TableCellLeft"]), Paragraph("-", styles["TableCellCenter"]), Paragraph(shape_label, styles["TableCellCenter"])],
+        [Paragraph("Width of foundation (B)", styles["TableCellLeft"]), Paragraph("m", styles["TableCellCenter"]), Paragraph(_fmt_num(c_b, 2), styles["TableCellCenter"])],
+        [Paragraph("Length of foundation (L)", styles["TableCellLeft"]), Paragraph("m", styles["TableCellCenter"]), Paragraph(_fmt_num(c_l, 2), styles["TableCellCenter"])],
+        [Paragraph("Angle of inclination of open foundation (&alpha;)", styles["TableCellLeft"]), Paragraph("Deg", styles["TableCellCenter"]), Paragraph(alpha_str, styles["TableCellCenter"])],
+        [Paragraph("Depth of base of open foundation below the scour level(D<sub>f</sub>)", styles["TableCellLeft"]), Paragraph("m", styles["TableCellCenter"]), Paragraph(_fmt_num(c_df, 2), styles["TableCellCenter"])],
+        [Paragraph("Cohesion of bearing soil (C)", styles["TableCellLeft"]), Paragraph("kN/m&sup2;", styles["TableCellCenter"]), Paragraph(c_c_str, styles["TableCellCenter"])],
+        [Paragraph("Angle of internal friction of bearing soil considered (&phi;)", styles["TableCellLeft"]), Paragraph("Deg", styles["TableCellCenter"]), Paragraph(c_phi_str, styles["TableCellCenter"])],
+        [Paragraph("Reduced Angle of internal friction of bearing soil considered (&Oslash;')", styles["TableCellLeft"]), Paragraph("Deg", styles["TableCellCenter"]), Paragraph(_fmt_num(calc["phi_prime"], 2), styles["TableCellCenter"])],
+        [Paragraph("Bulk unit weight of bearing soil layer (&gamma;)", styles["TableCellLeft"]), Paragraph("kN/m&sup3;", styles["TableCellCenter"]), Paragraph(c_gamma_str, styles["TableCellCenter"])],
+        [Paragraph("Effective unit weight of bearing soil layer (&gamma;<sub>sub</sub>)", styles["TableCellLeft"]), Paragraph("kN/m&sup3;", styles["TableCellCenter"]), Paragraph(_fmt_num(calc["gamma_sub"], 2), styles["TableCellCenter"])],
+        [Paragraph("Effective overburden pressure at base of foundation (q)", styles["TableCellLeft"]), Paragraph("kN/m&sup2;", styles["TableCellCenter"]), Paragraph(_fmt_num(calc["q"], 2), styles["TableCellCenter"])],
     ]
     t_param = Table(param_table_rows, colWidths=[330, 80, 110])
     t_param.setStyle(TableStyle([
@@ -2344,14 +2801,13 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
         ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
     ]))
     story.append(t_param)
-    story.append(Paragraph("<font size=7 color='#4b5563'><i>*Assumed values<br/>**As if the ground water table is likely to rise to the base of the footing or above, the water table correction factor W' is taken as 0.5 in design calculations, as per IS:6403-1981, clause 5.1.2.4(b).</i></font>", styles["BodyJustified"]))
-    story.append(Spacer(1, 4))
+    story.append(Spacer(1, 6))
 
     story.append(Paragraph("<b>As per IS: 6403, Table 1, Bearing Capacity Factors:</b>", styles["BodyJustified"]))
     bcf_rows = [
-        [Paragraph("<b>N<sub>c</sub></b> = 31.738", styles["TableCellLeft"]), Paragraph("<b>N'<sub>c</sub></b> = 17.198", styles["TableCellLeft"])],
-        [Paragraph("<b>N<sub>q</sub></b> = 19.890", styles["TableCellLeft"]), Paragraph("<b>N'<sub>q</sub></b> = 8.104", styles["TableCellLeft"])],
-        [Paragraph("<b>N<sub>&gamma;</sub></b> = 24.963", styles["TableCellLeft"]), Paragraph("<b>N'<sub>&gamma;</sub></b> = 7.861", styles["TableCellLeft"])],
+        [Paragraph(f"<b>N<sub>c</sub></b> = {_fmt_num(calc['nc'], 3)}", styles["TableCellLeft"]), Paragraph(f"<b>N'<sub>c</sub></b> = {_fmt_num(calc['nc_p'], 3)}", styles["TableCellLeft"])],
+        [Paragraph(f"<b>N<sub>q</sub></b> = {_fmt_num(calc['nq'], 3)}", styles["TableCellLeft"]), Paragraph(f"<b>N'<sub>q</sub></b> = {_fmt_num(calc['nq_p'], 3)}", styles["TableCellLeft"])],
+        [Paragraph(f"<b>N<sub>&gamma;</sub></b> = {_fmt_num(calc['ng'], 3)}", styles["TableCellLeft"]), Paragraph(f"<b>N'<sub>&gamma;</sub></b> = {_fmt_num(calc['ng_p'], 3)}", styles["TableCellLeft"])],
     ]
     t_bcf = Table(bcf_rows, colWidths=[260, 260])
     t_bcf.setStyle(TableStyle([
@@ -2364,24 +2820,148 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
 
     # Shape, Depth Factors & Settlement Criteria
     story.append(Spacer(1, 10))
-    story.append(Paragraph("<b>As per IS: 6403, Table 2, Shape Factors:</b> &nbsp;&nbsp;&nbsp;&nbsp; S<sub>c</sub> = 1.300 &nbsp;|&nbsp; S<sub>q</sub> = 1.200 &nbsp;|&nbsp; S<sub>&gamma;</sub> = 0.800", styles["BodyJustified"]))
-    story.append(Paragraph("<b>As per IS: 6403, Clause 5.1.2.2, Depth Factor:</b> &nbsp;&nbsp;&nbsp;&nbsp; d<sub>c</sub> = 1.437 &nbsp;|&nbsp; d<sub>q</sub> = 1.219 &nbsp;|&nbsp; d<sub>&gamma;</sub> = 1.219", styles["BodyJustified"]))
-    story.append(Paragraph("<b>As per IS: 6403, Clause 5.1.2.3, Inclination Factors:</b> &nbsp;&nbsp;&nbsp;&nbsp; i<sub>c</sub> = 1.000 &nbsp;|&nbsp; i<sub>q</sub> = 1.000 &nbsp;|&nbsp; i<sub>&gamma;</sub> = 1.000", styles["BodyJustified"]))
-    story.append(Paragraph("<b>Water Table Correction Factor W' = 0.5 &nbsp;|&nbsp; Factor of Safety = 2.5</b>", styles["BodyJustified"]))
-    story.append(Spacer(1, 4))
-    story.append(Paragraph(f"<b>Safe Bearing Capacity (Shear Criteria) = {float(c_qs):.2f} kN/m&sup2;</b>", styles["SectionHeading"]))
+    story.append(
+        Paragraph(
+            f"<b>As per IS: 6403, Table 2, Shape Factors:</b> &nbsp;&nbsp;&nbsp;&nbsp; "
+            f"S<sub>c</sub> = {_fmt_num(calc['sc'], 3)} &nbsp;|&nbsp; S<sub>q</sub> = {_fmt_num(calc['sq'], 3)} &nbsp;|&nbsp; S<sub>&gamma;</sub> = {_fmt_num(calc['sg'], 3)}",
+            styles["BodyJustified"],
+        )
+    )
+    story.append(
+        Paragraph(
+            f"<b>As per IS: 6403, Clause 5.1.2.2, Depth Factor:</b> &nbsp;&nbsp;&nbsp;&nbsp; "
+            f"d<sub>c</sub> = {_fmt_num(calc['dc'], 3)} &nbsp;|&nbsp; d<sub>q</sub> = {_fmt_num(calc['dq'], 3)} &nbsp;|&nbsp; d<sub>&gamma;</sub> = {_fmt_num(calc['dg'], 3)}",
+            styles["BodyJustified"],
+        )
+    )
+    story.append(
+        Paragraph(
+            f"<b>As per IS: 6403, Clause 5.1.2.3, Inclination Factors:</b> &nbsp;&nbsp;&nbsp;&nbsp; "
+            f"i<sub>c</sub> = {_fmt_num(calc['ic'], 3)} &nbsp;|&nbsp; i<sub>q</sub> = {_fmt_num(calc['iq'], 3)} &nbsp;|&nbsp; i<sub>&gamma;</sub> = {_fmt_num(calc['ig'], 3)}",
+            styles["BodyJustified"],
+        )
+    )
+    fos_str = _fmt_g(c_fos)
+    w_prime_str = _fmt_g(c_w_prime)
+    qd_str = _fmt_num(c_qd, 2)
+    qs_str = _fmt_num(c_qs, 2)
+
+    story.append(
+        Paragraph(
+            f"<b>Water table correction factor <i>w'</i> = {w_prime_str}. Factor of safety = {fos_str}.</b>",
+            styles["BodyJustified"],
+        )
+    )
+    story.append(
+        Paragraph(
+            f"<b>Ultimate bearing capacity, <i>q</i><sub>d</sub> = {qd_str}{' kN/m&sup2;' if c_qd is not None else ''}</b>",
+            styles["BodyJustified"],
+        )
+    )
+    story.append(Spacer(1, 2))
+
+    eq_label_style = ParagraphStyle(
+        "EqLabel",
+        parent=styles["BodyJustified"],
+        fontName="Times-Bold",
+        fontSize=10,
+        leading=13,
+        alignment=0,
+        spaceAfter=0,
+    )
+    eq_center_style = ParagraphStyle(
+        "EqCenter",
+        parent=styles["BodyJustified"],
+        fontName="Times-Bold",
+        fontSize=9.5,
+        leading=11.5,
+        alignment=1,
+        spaceAfter=0,
+    )
+    eq_result_style = ParagraphStyle(
+        "EqResult",
+        parent=styles["BodyJustified"],
+        fontName="Times-Bold",
+        fontSize=10.5,
+        leading=14,
+        textColor=NAVY_BLUE,
+        alignment=0,
+        spaceAfter=0,
+    )
+    eq_result_center_style = ParagraphStyle(
+        "EqResultCenter",
+        parent=eq_result_style,
+        alignment=1,
+    )
+
+    def _fraction_table(num_html: str, den_html: str, width: float = 48) -> Table:
+        t_frac = Table(
+            [
+                [Paragraph(num_html, eq_center_style)],
+                [Paragraph(den_html, eq_center_style)],
+            ],
+            colWidths=[width],
+        )
+        t_frac.setStyle(
+            TableStyle([
+                ("LINEBELOW", (0, 0), (0, 0), 0.7, BORDER_BLACK),
+                ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 2),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 2),
+                ("TOPPADDING", (0, 0), (0, 0), 1),
+                ("BOTTOMPADDING", (0, 0), (0, 0), 3.5),
+                ("TOPPADDING", (0, 1), (0, 1), 2.5),
+                ("BOTTOMPADDING", (0, 1), (0, 1), 1),
+            ])
+        )
+        return t_frac
+
+    sbc_eq_rows = [
+        [
+            Paragraph("<b>Safe bearing capacity, <i>q</i><sub>s</sub></b>", eq_label_style),
+            Paragraph("<b>=</b>", eq_center_style),
+            _fraction_table("<b><i>q</i><sub>d</sub></b>", "<b>FOS</b>", width=48),
+        ],
+        [
+            "",
+            Paragraph("<b>=</b>", eq_center_style),
+            _fraction_table(f"<b>{qd_str}</b>", f"<b>{fos_str}</b>", width=48),
+        ],
+        [
+            "",
+            Paragraph("<b>=</b>", eq_result_center_style),
+            Paragraph(f"<b>{qs_str}{' kN/m&sup2;' if c_qs is not None else ''}</b>", eq_result_style),
+        ],
+    ]
+    t_sbc_eq = Table(sbc_eq_rows, colWidths=[118, 18, 120], hAlign="LEFT")
+    t_sbc_eq.setStyle(
+        TableStyle([
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("ALIGN", (0, 0), (0, -1), "LEFT"),
+            ("ALIGN", (1, 0), (1, -1), "CENTER"),
+            ("ALIGN", (2, 0), (2, -1), "LEFT"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 0),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 2),
+            ("TOPPADDING", (0, 0), (-1, -1), 3),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+        ])
+    )
+    story.append(t_sbc_eq)
     story.append(Spacer(1, 12))
 
     story.append(Paragraph("<u><b>BEARING CAPACITY BASED ON SETTLEMENT CRITERIA AS PER IS:8009-I</b></u>", styles["SectionHeading"]))
+    sf_m_str = _fmt_num(calc["sf"], 4)
+    sf_mm_str = _fmt_num(calc["sf"] * 1000.0 if calc["sf"] is not None else None, 2, " mm")
     settle_rows = [
-        [Paragraph("Settlement in meter per unit pressure (t/m&sup2;)", styles["TableCellLeft"]), Paragraph("= 0.0040 &nbsp;&nbsp;(Fig.9 of IS:8009-1)", styles["TableCellLeft"])],
-        ["", Paragraph("= 4.00 mm", styles["TableCellLeft"])],
-        [Paragraph("D/&radic;(LB)", styles["TableCellLeft"]), Paragraph("= 1.25", styles["TableCellLeft"])],
-        [Paragraph("L/B", styles["TableCellLeft"]), Paragraph("= 1.00", styles["TableCellLeft"])],
-        [Paragraph("Rigidity factor", styles["TableCellLeft"]), Paragraph("= 0.80 &nbsp;&nbsp;(clause 9.5.2 of IS 8009-1)", styles["TableCellLeft"])],
-        [Paragraph("Depth Factor", styles["TableCellLeft"]), Paragraph("= 0.68 &nbsp;&nbsp;(clause 9.5.2 of IS 8009-1, Fig12)", styles["TableCellLeft"])],
-        [Paragraph("Corrected settlement", styles["TableCellLeft"]), Paragraph("= 2.18 mm", styles["TableCellLeft"])],
-        [Paragraph("<b>Bearing pressure for 25mm settlement</b>", styles["TableCellBoldLeft"]), Paragraph(f"= <b>{float(c_qa):.2f} kN/m&sup2;</b>", styles["TableCellBoldLeft"])],
+        [Paragraph("Settlement in meter per unit pressure (kg/cm&sup2;)", styles["TableCellLeft"]), Paragraph(f"= {sf_m_str} &nbsp;&nbsp;(Fig.9 of IS:8009-1)", styles["TableCellLeft"])],
+        ["", Paragraph(f"= {sf_mm_str}", styles["TableCellLeft"])],
+        [Paragraph("D/&radic;(LB)", styles["TableCellLeft"]), Paragraph(f"= {_fmt_num(calc['d_over_sqrt_lb'], 2)}", styles["TableCellLeft"])],
+        [Paragraph("L/B", styles["TableCellLeft"]), Paragraph(f"= {_fmt_num(calc['l_over_b'], 2)}", styles["TableCellLeft"])],
+        [Paragraph("Rigidity factor", styles["TableCellLeft"]), Paragraph(f"= {_fmt_num(calc['rigidity'], 2)} &nbsp;&nbsp;(clause 9.5.2 of IS 8009-1)", styles["TableCellLeft"])],
+        [Paragraph("Depth Factor", styles["TableCellLeft"]), Paragraph(f"= {_fmt_num(calc['if_val'], 2)} &nbsp;&nbsp;(clause 9.5.2 of IS 8009-1, Fig12)", styles["TableCellLeft"])],
+        [Paragraph("Corrected settlement", styles["TableCellLeft"]), Paragraph(f"= {_fmt_num(calc['si_mm'], 2, ' mm')}", styles["TableCellLeft"])],
+        [Paragraph(f"<b>Bearing pressure for {calc['allow_s_mm']}mm settlement</b>", styles["TableCellBoldLeft"]), Paragraph(f"= <b>{_fmt_num(c_qa, 2, ' kN/m&sup2;')}</b>", styles["TableCellBoldLeft"])],
     ]
     t_settle = Table(settle_rows, colWidths=[240, 280])
     t_settle.setStyle(TableStyle([
@@ -2390,49 +2970,28 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
         ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
     ]))
     story.append(t_settle)
-    story.append(PageBreak())
 
     # -------------------------------------------------------------
-    # ANNEXURE IV DIVIDER
+    # ANNEXURE IV: UPLOADED SAMPLE / CORE & SITE PHOTOGRAPHS (2 PER PAGE)
     # -------------------------------------------------------------
-    story.append(Spacer(1, 200))
-    story.append(Paragraph("ANNEXURE IV", styles["DividerTitle"]))
-    story.append(Paragraph("(Sample/ Core &amp; Site Photographs)", styles["DividerSubtitle"]))
-    story.append(PageBreak())
-
-    # -------------------------------------------------------------
-    # PHOTOGRAPHS (2 PER PAGE)
-    # -------------------------------------------------------------
-    sample_photos_meta = []
-    for b_i in range(num_boreholes):
-        b_name = f"BH-{str(b_i + 1).zfill(2)}"
-        sample_photos_meta.append((
-            f"Sample retrieved from {b_name} at a depth of 1.5 m",
-            f"Sample retrieved from {b_name} at a depth of 3.0 m",
-        ))
-    sample_photos_meta.append((
-        f"SPT at BH-01 ({location_short})",
-        f"SPT at BH-02 ({location_short})" if num_boreholes >= 2 else f"Investigation at site ({location_short})",
-    ))
-
-    fig_idx = 1
-    for cap1, cap2 in sample_photos_meta:
-        story.append(Spacer(1, 10))
-        d_p1 = Drawing(320, 220)
-        d_p1.add(Rect(0, 0, 320, 220, fillColor=colors.HexColor("#f1f5f9"), strokeColor=colors.HexColor("#94a3b8"), strokeWidth=0.5))
-        d_p1.add(String(85, 105, "[ Soil Sample / Field Photo ]", fontName="Helvetica", fontSize=11, fillColor=colors.HexColor("#64748b")))
-        story.append(d_p1)
-        story.append(Paragraph(f"<b>Fig.{fig_idx}: {cap1}</b>", styles["PhotoCaption"]))
-        fig_idx += 1
-
-        story.append(Spacer(1, 10))
-        d_p2 = Drawing(320, 220)
-        d_p2.add(Rect(0, 0, 320, 220, fillColor=colors.HexColor("#f1f5f9"), strokeColor=colors.HexColor("#94a3b8"), strokeWidth=0.5))
-        d_p2.add(String(85, 105, "[ Soil Sample / Field Photo ]", fontName="Helvetica", fontSize=11, fillColor=colors.HexColor("#64748b")))
-        story.append(d_p2)
-        story.append(Paragraph(f"<b>Fig.{fig_idx}: {cap2}</b>", styles["PhotoCaption"]))
-        fig_idx += 1
+    if has_site_photos:
         story.append(PageBreak())
+        story.append(Spacer(1, 200))
+        story.append(Paragraph("ANNEXURE IV", styles["DividerTitle"]))
+        story.append(Paragraph("(Sample/ Core &amp; Site Photographs)", styles["DividerSubtitle"]))
+        story.append(PageBreak())
+
+        total_photos = len(decoded_site_photos)
+        for page_start in range(0, total_photos, 2):
+            page_chunk = decoded_site_photos[page_start:page_start + 2]
+            story.append(Spacer(1, 6))
+            for offset, photo_entry in enumerate(page_chunk):
+                fig_num = page_start + offset + 1
+                story.append(build_site_photo_slot_flowable(photo_entry, fig_num, styles))
+                if offset == 0 and len(page_chunk) == 2:
+                    story.append(Spacer(1, 10))
+            if page_start + 2 < total_photos:
+                story.append(PageBreak())
 
     def canvas_maker(*args, **kwargs):
         c = MasterReportCanvas(*args, **kwargs)

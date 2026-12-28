@@ -105,8 +105,9 @@ async def init_db_pool():
         try:
             async with db_pool.acquire() as conn:
                 await conn.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS site_layout_image TEXT")
+                await conn.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS site_photos JSONB DEFAULT '[]'::jsonb")
         except Exception as schema_err:
-            logger.warning(f"Could not auto-ensure jobs.site_layout_image column: {schema_err}")
+            logger.warning(f"Could not auto-ensure jobs site media columns: {schema_err}")
     return db_pool
 
 @app.middleware("http")
@@ -805,6 +806,7 @@ class JobCreate(BaseModel):
     project_address: Optional[str] = None
     is_nabl_project: Optional[bool] = False
     site_layout_image: Optional[str] = None
+    site_photos: Optional[Any] = None
     status: Optional[str] = "NEW"
     work_order_id: Optional[str] = None
     test_types: Optional[Any] = None
@@ -816,6 +818,7 @@ class JobUpdate(BaseModel):
     project_address: Optional[str] = None
     is_nabl_project: Optional[bool] = None
     site_layout_image: Optional[str] = None
+    site_photos: Optional[Any] = None
     status: Optional[str] = None
     work_order_id: Optional[str] = None
     test_types: Optional[Any] = None
@@ -937,6 +940,11 @@ async def list_jobs(
                 SELECT 
                     j.*,
                     (j.site_layout_image IS NOT NULL AND BTRIM(j.site_layout_image) <> '') AS has_site_layout,
+                    CASE
+                        WHEN j.site_photos IS NOT NULL AND jsonb_typeof(j.site_photos) = 'array'
+                        THEN jsonb_array_length(j.site_photos)
+                        ELSE 0
+                    END AS site_photos_count,
                     c.client_name AS client_name,
                     u1.full_name AS created_by_name,
                     u2.full_name AS updated_by_name,
@@ -970,9 +978,16 @@ async def list_jobs(
             jobs = []
             for r in rows:
                 item = dict(r)
-                # Keep job list responses lightweight; full base64 image is fetched via GET /api/jobs/{id}
+                # Keep job list responses lightweight; full base64 media is fetched via GET /api/jobs/{id}
                 if id is None:
                     item.pop("site_layout_image", None)
+                    item.pop("site_photos", None)
+                else:
+                    if isinstance(item.get("site_photos"), str):
+                        try:
+                            item["site_photos"] = json.loads(item["site_photos"])
+                        except Exception:
+                            item["site_photos"] = []
                 jobs.append(item)
 
             return {
@@ -1050,7 +1065,16 @@ async def get_job(job_id: int):
             rows = await fetch_with_coerced_params(conn, query, [job_id])
             if not rows:
                 raise HTTPException(status_code=404, detail=f"Job with ID {job_id} not found")
-            return dict(rows[0])
+            result = dict(rows[0])
+            if isinstance(result.get("site_photos"), str):
+                try:
+                    result["site_photos"] = json.loads(result["site_photos"])
+                except Exception:
+                    result["site_photos"] = []
+            elif result.get("site_photos") is None:
+                result["site_photos"] = []
+            result["site_photos_count"] = len(result["site_photos"]) if isinstance(result["site_photos"], list) else 0
+            return result
         except HTTPException:
             raise
         except Exception as e:
@@ -1064,9 +1088,10 @@ async def create_job(job: JobCreate):
 
     test_types_str = format_content(job.test_types) if job.test_types is not None else None
     site_layout_val = job.site_layout_image.strip() if isinstance(job.site_layout_image, str) and job.site_layout_image.strip() else None
+    site_photos_val = format_content(job.site_photos if isinstance(job.site_photos, list) else [])
     query = """
-        INSERT INTO jobs (job_code, project_name, project_address, is_nabl_project, site_layout_image, status, test_types, work_order_id, client_id, created_by, updated_by, created_at, updated_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, NOW(), NOW())
+        INSERT INTO jobs (job_code, project_name, project_address, is_nabl_project, site_layout_image, site_photos, status, test_types, work_order_id, client_id, created_by, updated_by, created_at, updated_at)
+        VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8::jsonb, $9, $10, $11, $12, NOW(), NOW())
         RETURNING *
     """
     params = [
@@ -1075,6 +1100,7 @@ async def create_job(job: JobCreate):
         job.project_address,
         bool(job.is_nabl_project),
         site_layout_val,
+        site_photos_val,
         job.status or "NEW",
         test_types_str,
         job.work_order_id,
@@ -1086,7 +1112,13 @@ async def create_job(job: JobCreate):
     async with db_pool.acquire() as conn:
         try:
             rows = await fetch_with_coerced_params(conn, query, params)
-            return dict(rows[0])
+            created = dict(rows[0])
+            if isinstance(created.get("site_photos"), str):
+                try:
+                    created["site_photos"] = json.loads(created["site_photos"])
+                except Exception:
+                    created["site_photos"] = []
+            return created
         except Exception as e:
             logger.error(f"Error creating job: {e}")
             raise HTTPException(status_code=400, detail=str(e))
@@ -1120,6 +1152,11 @@ async def update_job(job_id: int, payload: JobUpdate):
         layout_val = raw_layout.strip() if isinstance(raw_layout, str) and raw_layout.strip() else None
         params.append(layout_val)
         update_fields.append(f"site_layout_image = ${len(params)}")
+
+    if "site_photos" in payload.model_fields_set:
+        raw_photos = payload.site_photos if isinstance(payload.site_photos, list) else []
+        params.append(format_content(raw_photos))
+        update_fields.append(f"site_photos = ${len(params)}::jsonb")
 
     if payload.status is not None:
         params.append(payload.status)
@@ -1155,7 +1192,13 @@ async def update_job(job_id: int, payload: JobUpdate):
             rows = await fetch_with_coerced_params(conn, query, params)
             if not rows:
                 raise HTTPException(status_code=404, detail=f"Job with ID {job_id} not found")
-            return dict(rows[0])
+            updated = dict(rows[0])
+            if isinstance(updated.get("site_photos"), str):
+                try:
+                    updated["site_photos"] = json.loads(updated["site_photos"])
+                except Exception:
+                    updated["site_photos"] = []
+            return updated
         except HTTPException:
             raise
         except Exception as e:
@@ -5433,26 +5476,34 @@ async def resolve_report_signatories(conn, job_id, verifier_fallback=None):
     return prepared_by, verified_by
 
 
-async def resolve_job_site_layout(conn, job_id):
+async def resolve_job_report_media(conn, job_id):
     if job_id is None:
-        return None
+        return None, []
     try:
         parsed_job_id = int(job_id)
     except (TypeError, ValueError):
-        return None
+        return None, []
     try:
         rows = await fetch_with_coerced_params(
             conn,
-            "SELECT site_layout_image FROM jobs WHERE id = $1",
+            "SELECT site_layout_image, site_photos FROM jobs WHERE id = $1",
             [parsed_job_id],
         )
         if rows:
-            val = rows[0].get("site_layout_image")
-            if isinstance(val, str) and val.strip():
-                return val.strip()
+            row = rows[0]
+            layout_raw = row.get("site_layout_image")
+            layout_val = layout_raw.strip() if isinstance(layout_raw, str) and layout_raw.strip() else None
+            photos_raw = row.get("site_photos")
+            if isinstance(photos_raw, str):
+                try:
+                    photos_raw = json.loads(photos_raw)
+                except Exception:
+                    photos_raw = []
+            photos_val = photos_raw if isinstance(photos_raw, list) else []
+            return layout_val, photos_val
     except Exception as e:
-        logger.warning(f"Could not fetch site_layout_image for job {parsed_job_id}: {e}")
-    return None
+        logger.warning(f"Could not fetch site media for job {parsed_job_id}: {e}")
+    return None, []
 
 
 @app.post("/api/reports/generate", tags=["Test Reports"], summary="Generate PDF report from complete inputs")
@@ -5480,11 +5531,13 @@ async def generate_report_endpoint(request: Request, payload: Dict[str, Any] = B
                 job_id,
                 getattr(request.state, "current_user", None),
             )
-            db_site_layout = await resolve_job_site_layout(conn, job_id)
+            db_site_layout, db_site_photos = await resolve_job_report_media(conn, job_id)
         data["reportPreparedBy"] = prepared_by
         data["reportVerifiedBy"] = verified_by
         if db_site_layout:
             data["siteLayoutImage"] = db_site_layout
+        if db_site_photos:
+            data["sitePhotos"] = db_site_photos
         pdf_bytes = generate_report_pdf(data)
 
         raw_num = data.get("reportId") or data.get("report_number") or data.get("siteId") or "Report"
@@ -5532,11 +5585,13 @@ async def get_report_pdf_endpoint(report_id: int, request: Request):
             job_id,
             getattr(request.state, "current_user", None),
         )
-        db_site_layout = await resolve_job_site_layout(conn, job_id)
+        db_site_layout, db_site_photos = await resolve_job_report_media(conn, job_id)
         content["reportPreparedBy"] = prepared_by
         content["reportVerifiedBy"] = verified_by
         if db_site_layout:
             content["siteLayoutImage"] = db_site_layout
+        if db_site_photos:
+            content["sitePhotos"] = db_site_photos
         pdf_bytes = generate_report_pdf(content)
         raw_num = report.get("report_number") or f"report_{report_id}"
         safe_num = re.sub(r"[^\w\-.]", "_", str(raw_num))
@@ -5579,11 +5634,13 @@ async def get_document_pdf_endpoint(doc_id: int, request: Request):
             job_id,
             getattr(request.state, "current_user", None),
         )
-        db_site_layout = await resolve_job_site_layout(conn, job_id)
+        db_site_layout, db_site_photos = await resolve_job_report_media(conn, job_id)
         content["reportPreparedBy"] = prepared_by
         content["reportVerifiedBy"] = verified_by
         if db_site_layout:
             content["siteLayoutImage"] = db_site_layout
+        if db_site_photos:
+            content["sitePhotos"] = db_site_photos
         pdf_bytes = generate_report_pdf(content)
         raw_num = doc.get("quote_number") or f"doc_{doc_id}"
         safe_num = re.sub(r"[^\w\-.]", "_", str(raw_num))

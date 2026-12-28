@@ -36,6 +36,8 @@ const DEFAULT_ROWS = [
 const SbcStateUpdater = ({
   value,
   onChange,
+  computedQd,
+  computedWPrime,
   computedQs,
   computedQa,
   computedQsafe,
@@ -44,6 +46,8 @@ const SbcStateUpdater = ({
 }) => {
   useEffect(() => {
     if (
+      value.computedQd !== computedQd ||
+      value.computedWPrime !== computedWPrime ||
       value.computedQs !== computedQs ||
       value.computedQa !== computedQa ||
       value.computedQsafe !== computedQsafe ||
@@ -53,6 +57,8 @@ const SbcStateUpdater = ({
       const timer = setTimeout(() => {
         onChange({
           ...value,
+          computedQd,
+          computedWPrime,
           computedQs,
           computedQa,
           computedQsafe,
@@ -62,7 +68,17 @@ const SbcStateUpdater = ({
       }, 0);
       return () => clearTimeout(timer);
     }
-  }, [computedQs, computedQa, computedQsafe, computedRecommendedSbc, computedNR, value, onChange]);
+  }, [
+    computedQd,
+    computedWPrime,
+    computedQs,
+    computedQa,
+    computedQsafe,
+    computedRecommendedSbc,
+    computedNR,
+    value,
+    onChange,
+  ]);
   return null;
 };
 
@@ -1295,6 +1311,8 @@ export default function GeotechSoilSbcDetails({ value = {}, onChange }) {
             <SbcStateUpdater
               value={value}
               onChange={onChange}
+              computedQd={qd}
+              computedWPrime={sQ !== null ? sW : null}
               computedQs={qs_p1}
               computedQa={qa_kNm2}
               computedQsafe={sqSafe}

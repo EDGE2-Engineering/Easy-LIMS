@@ -25,6 +25,7 @@ import {
   ClipboardList,
   Image as ImageIcon,
   Upload,
+  Camera,
 } from 'lucide-react';
 import { Tooltip, TooltipContent, TooltipTrigger, TooltipProvider } from '@/components/ui/tooltip';
 import { apiClient } from '@/lib/apiClient';
@@ -68,6 +69,7 @@ import { themedReactSelectStyles } from '@/lib/reactSelectStyles';
 import ReactSelect from 'react-select';
 import ReportPreview from '@/components/ReportPreview';
 import SiteLayoutUploadModal from './SiteLayoutUploadModal';
+import SitePhotosUploadModal from './SitePhotosUploadModal';
 import Rupee from '@/components/Rupee';
 import { format } from 'date-fns';
 
@@ -105,6 +107,7 @@ const JobsManager = ({ id }) => {
   const [reportPdfUrl, setReportPdfUrl] = useState(null);
   const [isSavingReport, setIsSavingReport] = useState(false);
   const [siteLayoutModalJob, setSiteLayoutModalJob] = useState(null);
+  const [sitePhotosModalJob, setSitePhotosModalJob] = useState(null);
   const [isStatusTransitioning, setIsStatusTransitioning] = useState(false);
   const generateReportActionRef = useRef(null);
   // Increment to force child components (e.g. inline TestingManager) to remount and re-fetch
@@ -945,7 +948,10 @@ const JobsManager = ({ id }) => {
         recommendationTypes: existingContent.recommendationTypes || { rock: false, soil: true },
         materialType: geotechMaterialType || existingContent.materialType || '',
         siteLayoutImage: editingRecord.site_layout_image || existingContent.siteLayoutImage || null,
-        sitePhotos: existingContent.sitePhotos || [],
+        sitePhotos:
+          Array.isArray(editingRecord.site_photos) && editingRecord.site_photos.length > 0
+            ? editingRecord.site_photos
+            : existingContent.sitePhotos || [],
         // Always use fresh geotech data from job_tests
         ...(geotechData
           ? {
@@ -1165,6 +1171,9 @@ const JobsManager = ({ id }) => {
         work_order_id: editingRecord.work_order_id || null,
         status: editingRecord.status,
         ...(editingRecord.test_types ? { test_types: editingRecord.test_types } : {}),
+        ...(isAddingNew && Array.isArray(editingRecord.site_photos)
+          ? { site_photos: editingRecord.site_photos }
+          : {}),
         updated_at: new Date().toISOString(),
       };
 
@@ -1262,6 +1271,34 @@ const JobsManager = ({ id }) => {
       prev.map((row) =>
         String(row.id) === String(targetJobId)
           ? { ...row, has_site_layout: hasLayout }
+          : row
+      )
+    );
+  };
+
+  const handleSitePhotosSaved = (savedPhotos) => {
+    const photosArray = Array.isArray(savedPhotos) ? savedPhotos : [];
+    const targetJobId = sitePhotosModalJob?.id;
+
+    // Job creation mode (unsaved new job)
+    if (!targetJobId) {
+      setEditingRecord((prev) =>
+        prev
+          ? { ...prev, site_photos: photosArray, site_photos_count: photosArray.length }
+          : prev
+      );
+      return;
+    }
+
+    setEditingRecord((prev) =>
+      prev && String(prev.id) === String(targetJobId)
+        ? { ...prev, site_photos: photosArray, site_photos_count: photosArray.length }
+        : prev
+    );
+    setRecords((prev) =>
+      prev.map((row) =>
+        String(row.id) === String(targetJobId)
+          ? { ...row, site_photos_count: photosArray.length }
           : row
       )
     );
@@ -1514,7 +1551,7 @@ const JobsManager = ({ id }) => {
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             {!isAddingNew && editingRecord?.id && (
               <Button
                 variant="outline"
@@ -1534,6 +1571,25 @@ const JobsManager = ({ id }) => {
                 )}
               </Button>
             )}
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setSitePhotosModalJob(editingRecord || { id: null, site_photos: [] })}
+              className={cn(
+                'text-xs font-semibold flex items-center gap-1.5 rounded-lg px-3',
+                (editingRecord?.site_photos?.length || editingRecord?.site_photos_count || 0) > 0
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                  : 'border-primary/30 text-primary hover:bg-primary/5'
+              )}
+            >
+              <Camera className="w-3.5 h-3.5" />
+              Upload Site Photos
+              {(editingRecord?.site_photos?.length || editingRecord?.site_photos_count || 0) > 0 && (
+                <span className="ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-emerald-600 text-white">
+                  {editingRecord?.site_photos?.length || editingRecord?.site_photos_count}
+                </span>
+              )}
+            </Button>
             {!isAddingNew && canModify && isAdmin() && (
               <Button
                 variant="ghost"
@@ -1986,6 +2042,57 @@ const JobsManager = ({ id }) => {
                     </Button>
                   </div>
                 )}
+                <div className="md:col-span-2 lg:col-span-3 pt-2 border-t border-gray-100 dark:border-border flex flex-wrap items-center justify-between gap-4">
+                  <div className="flex items-center gap-3 min-w-0">
+                    {Array.isArray(editingRecord.site_photos) && editingRecord.site_photos.length > 0 ? (
+                      <div className="flex items-center gap-1.5">
+                        {editingRecord.site_photos.slice(0, 3).map((p, pIdx) => (
+                          <img
+                            key={p.id || pIdx}
+                            src={p.image || p}
+                            alt={p.caption || `Site Photo ${pIdx + 1}`}
+                            onClick={() => setSitePhotosModalJob(editingRecord)}
+                            className="w-14 h-11 object-cover rounded-md border border-gray-200 bg-white cursor-pointer hover:ring-2 hover:ring-primary/40 transition-all"
+                            title={p.caption || `Image ${pIdx + 1} — click to edit`}
+                          />
+                        ))}
+                        {editingRecord.site_photos.length > 3 && (
+                          <button
+                            type="button"
+                            onClick={() => setSitePhotosModalJob(editingRecord)}
+                            className="w-11 h-11 rounded-md border border-gray-200 bg-gray-50 text-xs font-bold text-gray-600 hover:bg-gray-100"
+                          >
+                            +{editingRecord.site_photos.length - 3}
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="w-14 h-11 rounded-md border border-dashed border-gray-300 bg-gray-50 flex items-center justify-center text-gray-400 shrink-0">
+                        <Camera className="w-5 h-5" />
+                      </div>
+                    )}
+                    <div>
+                      <p className="text-sm font-bold text-gray-700 dark:text-gray-200">
+                        Site Photos (Annexure-IV)
+                      </p>
+                      <p className="text-xs text-gray-500 dark:text-muted-foreground">
+                        {Array.isArray(editingRecord.site_photos) && editingRecord.site_photos.length > 0
+                          ? `${editingRecord.site_photos.length} photo${editingRecord.site_photos.length === 1 ? '' : 's'} uploaded — rendered 2 per page centered in Annexure IV.`
+                          : 'Upload sample/core & site photographs with custom captions for Annexure IV.'}
+                      </p>
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setSitePhotosModalJob(editingRecord || { id: null, site_photos: [] })}
+                    className="h-9 px-3.5 text-xs font-semibold rounded-lg"
+                  >
+                    <Camera className="w-3.5 h-3.5 mr-1.5" />
+                    Upload Site Photos
+                  </Button>
+                </div>
               </div>
             </div>
           </div>
@@ -2300,6 +2407,14 @@ const JobsManager = ({ id }) => {
           job={siteLayoutModalJob}
           onSaved={handleSiteLayoutSaved}
         />
+
+        <SitePhotosUploadModal
+          open={Boolean(sitePhotosModalJob)}
+          onOpenChange={(open) => !open && setSitePhotosModalJob(null)}
+          job={sitePhotosModalJob}
+          initialPhotos={isAddingNew ? editingRecord?.site_photos || [] : null}
+          onSaved={handleSitePhotosSaved}
+        />
       </div>
     );
   }
@@ -2336,6 +2451,7 @@ const JobsManager = ({ id }) => {
                       project_name: '',
                       client_id: '',
                       is_nabl_project: false,
+                      site_photos: [],
                     });
                     setIsAddingNew(true);
                   }}
@@ -2808,6 +2924,37 @@ const JobsManager = ({ id }) => {
                         <Tooltip>
                           <TooltipTrigger asChild>
                             <Button
+                              variant="outline"
+                              size="sm"
+                              className={cn(
+                                'h-7 px-2 text-[11px] font-medium whitespace-nowrap',
+                                (r.site_photos_count || 0) > 0
+                                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                  : 'border-gray-200 text-gray-700 hover:bg-gray-100'
+                              )}
+                              onClick={() => setSitePhotosModalJob(r)}
+                            >
+                              <Camera className="w-3 h-3 mr-1" />
+                              Upload Site Photos
+                              {(r.site_photos_count || 0) > 0 && (
+                                <span className="ml-1 px-1.5 rounded-full text-[10px] font-bold bg-emerald-600 text-white">
+                                  {r.site_photos_count}
+                                </span>
+                              )}
+                            </Button>
+                          </TooltipTrigger>
+                          <TooltipContent className="bg-gray-900 text-white border-gray-800">
+                            <p className="text-xs">
+                              {(r.site_photos_count || 0) > 0
+                                ? `${r.site_photos_count} site photo(s) uploaded — click to manage`
+                                : 'Upload, scale, rotate & caption site photos for Annexure IV'}
+                            </p>
+                          </TooltipContent>
+                        </Tooltip>
+
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Button
                               variant="ghost"
                               size="icon"
                               className="h-7 w-7"
@@ -2882,6 +3029,13 @@ const JobsManager = ({ id }) => {
         onOpenChange={(open) => !open && setSiteLayoutModalJob(null)}
         job={siteLayoutModalJob}
         onSaved={handleSiteLayoutSaved}
+      />
+
+      <SitePhotosUploadModal
+        open={Boolean(sitePhotosModalJob)}
+        onOpenChange={(open) => !open && setSitePhotosModalJob(null)}
+        job={sitePhotosModalJob}
+        onSaved={handleSitePhotosSaved}
       />
     </div>
   );

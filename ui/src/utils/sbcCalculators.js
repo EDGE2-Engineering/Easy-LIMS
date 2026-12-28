@@ -519,6 +519,8 @@ export const computeSoilSbcValues = (value, settings) => {
     shearSBC !== null && settlementSBC !== null ? 0.85 * Math.min(shearSBC, settlementSBC) : null;
 
   return {
+    computedQd: qd,
+    computedWPrime: sQ !== null ? sW : null,
     computedQs: qs_p1,
     computedQa: qa_kNm2,
     computedQsafe: sqSafe,
