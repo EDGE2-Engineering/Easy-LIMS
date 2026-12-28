@@ -283,6 +283,7 @@ const NewReportForm = ({ editReport, onCancel, onSuccess }) => {
       recommendationTypes: {
         rock: false,
         soil: true,
+        pile: false,
       },
       sitePhotos: [],
       maxDepths: [''],
@@ -737,7 +738,11 @@ const NewReportForm = ({ editReport, onCancel, onSuccess }) => {
     // Survey Tab
     if (!formData.depthOfFoundation)
       newErrors.depthOfFoundation = { message: 'Depth of Foundation is required', tab: 'survey' };
-    if (!formData.recommendationTypes.rock && !formData.recommendationTypes.soil) {
+    if (
+      !formData.recommendationTypes.rock &&
+      !formData.recommendationTypes.soil &&
+      !formData.recommendationTypes.pile
+    ) {
       newErrors.recommendationTypes = {
         message: 'At least one Recommendation Type is required',
         tab: 'survey',
@@ -2946,6 +2951,30 @@ const NewReportForm = ({ editReport, onCancel, onSuccess }) => {
                         />
                         <Label htmlFor="rec-soil" className="cursor-pointer">
                           Soil
+                        </Label>
+                      </div>
+                      <div className="flex items-center space-x-2">
+                        <Checkbox
+                          id="rec-pile"
+                          checked={Boolean(formData.recommendationTypes.pile)}
+                          onCheckedChange={(checked) => {
+                            setFormData((prev) => ({
+                              ...prev,
+                              recommendationTypes: {
+                                ...prev.recommendationTypes,
+                                pile: checked,
+                              },
+                            }));
+                            if (errors.recommendationTypes)
+                              setErrors((prev) => {
+                                const newErrors = { ...prev };
+                                delete newErrors.recommendationTypes;
+                                return newErrors;
+                              });
+                          }}
+                        />
+                        <Label htmlFor="rec-pile" className="cursor-pointer">
+                          Pile
                         </Label>
                       </div>
                     </div>

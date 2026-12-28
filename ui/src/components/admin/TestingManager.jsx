@@ -2903,6 +2903,9 @@ const TestingManager = ({
                                 maxDepths = [],
                                 latitudes = [],
                                 longitudes = [],
+                                startDates = [],
+                                completionDates = [],
+                                gwtValues = [],
                                 locations = [],
                                 structureTypes = [],
                                 labTestResults = [],
@@ -2940,6 +2943,19 @@ const TestingManager = ({
                                               <th className="p-2.5 font-bold whitespace-nowrap">
                                                 Longitude
                                               </th>
+                                              {!isRockCategory && (
+                                                <>
+                                                  <th className="p-2.5 font-bold whitespace-nowrap">
+                                                    Start Date
+                                                  </th>
+                                                  <th className="p-2.5 font-bold whitespace-nowrap">
+                                                    Completion Date
+                                                  </th>
+                                                  <th className="p-2.5 font-bold whitespace-nowrap">
+                                                    G.W.T (m)
+                                                  </th>
+                                                </>
+                                              )}
                                               <th className="p-2.5 font-bold whitespace-nowrap">
                                                 Location
                                               </th>
@@ -2982,6 +2998,19 @@ const TestingManager = ({
                                                   <td className="p-2.5 font-mono text-gray-600 dark:text-muted-foreground whitespace-nowrap">
                                                     {longitudes[bhIdx] || '-'}
                                                   </td>
+                                                  {!isRockCategory && (
+                                                    <>
+                                                      <td className="p-2.5 font-mono text-gray-600 dark:text-muted-foreground whitespace-nowrap">
+                                                        {startDates[bhIdx] || '-'}
+                                                      </td>
+                                                      <td className="p-2.5 font-mono text-gray-600 dark:text-muted-foreground whitespace-nowrap">
+                                                        {completionDates[bhIdx] || '-'}
+                                                      </td>
+                                                      <td className="p-2.5 font-mono text-gray-600 dark:text-muted-foreground whitespace-nowrap">
+                                                        {gwtValues[bhIdx] || '-'}
+                                                      </td>
+                                                    </>
+                                                  )}
                                                   <td className="p-2.5 text-gray-700 dark:text-muted-foreground">
                                                     {locations[bhIdx] || '-'}
                                                   </td>
@@ -4148,7 +4177,7 @@ const TestingManager = ({
                             {rlValuesNote ===
                               'R.L. Values are provided as furnished by the client.' && (
                               <span className="text-[11px] text-primary font-medium">
-                                Enter Ground R.L. (m) in each borehole below
+                                Enter Borehole R.L. (m) in each borehole below
                               </span>
                             )}
                           </>

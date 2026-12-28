@@ -1,19 +1,27 @@
 # Makefile for running the project
 
 ifeq ($(OS),Windows_NT)
-    PYTHON ?= $(if $(wildcard .venv/Scripts/python.exe),$(CURDIR)/.venv/Scripts/python.exe,python)
-    PIP ?= $(if $(wildcard .venv/Scripts/pip.exe),$(CURDIR)/.venv/Scripts/pip.exe,pip)
+    VENV_PYTHON := $(CURDIR)/.venv/Scripts/python.exe
+    VENV_PIP := $(CURDIR)/.venv/Scripts/pip.exe
+    SYS_PYTHON ?= python
+    PYTHON ?= $(if $(wildcard .venv/Scripts/python.exe),$(VENV_PYTHON),python)
+    PIP ?= $(if $(wildcard .venv/Scripts/pip.exe),$(VENV_PIP),pip)
 else
-    PYTHON ?= $(if $(wildcard .venv/bin/python),$(CURDIR)/.venv/bin/python,python3)
-    PIP ?= $(if $(wildcard .venv/bin/pip),$(CURDIR)/.venv/bin/pip,pip3)
+    VENV_PYTHON := $(CURDIR)/.venv/bin/python
+    VENV_PIP := $(CURDIR)/.venv/bin/pip
+    SYS_PYTHON ?= $(shell for p in python3.12 python3.13 python3.14 python3.11 python3.10 /opt/homebrew/bin/python3.12 /opt/homebrew/bin/python3.13 /opt/homebrew/bin/python3.14 /opt/homebrew/bin/python3.11 /opt/homebrew/bin/python3.10 /usr/local/bin/python3.12 /usr/local/bin/python3.13 /usr/local/bin/python3.11 /usr/local/bin/python3.10 python3; do if command -v "$$p" >/dev/null 2>&1; then command -v "$$p"; break; fi; done)
+    PYTHON ?= $(if $(wildcard .venv/bin/python),$(VENV_PYTHON),$(SYS_PYTHON))
+    PIP ?= $(if $(wildcard .venv/bin/pip),$(VENV_PIP),pip3)
 endif
 
-.PHONY: help install venv dev preview stop build build-production clean clean-build android android-install format format-check setup-hooks docker-build docker-run init-test test test-e2e test-ui db-setup
+.PHONY: help check-python install venv dev preview stop build build-production clean clean-build android android-install format format-check setup-hooks docker-build docker-run init-test test test-e2e test-ui db-setup
 
 # Default target
 help:
+	@echo "Prerequisites: Python 3.10+ (3.12 recommended) and Node.js 20+"
+	@echo ""
 	@echo "Available targets:"
-	@echo "  make venv             - Create Python virtual environment and install dependencies"
+	@echo "  make venv             - Create Python 3.10+ virtual environment and install dependencies"
 	@echo "  make install          - Install dependencies"
 	@echo "  make dev              - Run development server (http://localhost:3000)"
 	@echo "  make preview          - Preview production build (http://localhost:3000)"
@@ -32,11 +40,46 @@ help:
 	@echo "  make format-check     - Check formatting without writing (CI-friendly)"
 	@echo "  make setup-hooks      - Install Git hooks (run once after cloning)"
 
+# Verify Python 3.10+ is installed (Python 3.12 recommended)
+check-python:
+	@if [ -z "$(SYS_PYTHON)" ] || ! command -v "$(SYS_PYTHON)" >/dev/null 2>&1; then \
+		echo ""; \
+		echo "[ERROR] Python 3.10+ was not found on your system."; \
+		echo "        Please install Python 3.12 (or any Python 3.10+) and re-run:"; \
+		echo "          macOS (Homebrew):  brew install python@3.12"; \
+		echo "          Ubuntu / Debian:   sudo apt update && sudo apt install python3.12 python3.12-venv"; \
+		echo "          Windows:           winget install Python.Python.3.12"; \
+		echo "          Or download from:  https://www.python.org/downloads/"; \
+		echo ""; \
+		exit 1; \
+	fi
+	@if ! "$(SYS_PYTHON)" -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" 2>/dev/null; then \
+		FOUND_VER=$$("$(SYS_PYTHON)" --version 2>&1 || echo "unknown"); \
+		echo ""; \
+		echo "[ERROR] Unsupported Python version: $$FOUND_VER ($(SYS_PYTHON))."; \
+		echo "        Easy-LIMS requires Python 3.10+ (Python 3.12 recommended, needed for PDF report generation)."; \
+		echo "        Please install Python 3.12 (or any Python 3.10+) and re-run:"; \
+		echo "          macOS (Homebrew):  brew install python@3.12"; \
+		echo "          Ubuntu / Debian:   sudo apt update && sudo apt install python3.12 python3.12-venv"; \
+		echo "          Windows:           winget install Python.Python.3.12"; \
+		echo "          Or download from:  https://www.python.org/downloads/"; \
+		echo ""; \
+		exit 1; \
+	fi
+
 # Python virtual environment
-venv:
-	@test -d .venv || (echo "Creating virtual environment in .venv..." && python3 -m venv .venv)
+venv: check-python
+	@if [ -x "$(VENV_PYTHON)" ]; then \
+		if ! "$(VENV_PYTHON)" -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" 2>/dev/null; then \
+			echo "Recreating .venv using $(SYS_PYTHON) (Python 3.10+ required)..."; \
+			rm -rf .venv; \
+		fi; \
+	fi
+	@test -x "$(VENV_PYTHON)" || (echo "Creating virtual environment in .venv using $(SYS_PYTHON)..." && "$(SYS_PYTHON)" -m venv .venv)
 	@echo "Installing python dependencies into .venv..."
-	@$(CURDIR)/.venv/bin/pip install -r server/requirements.txt uvicorn
+	@"$(VENV_PIP)" install -r server/requirements.txt uvicorn
+	@echo "Verifying PDF report generator engine..."
+	@"$(VENV_PYTHON)" -c "import sys; sys.path.insert(0, 'server'); import report_generator"
 
 # Install dependencies
 install:
@@ -66,20 +109,14 @@ clean: clean-build
 	rm -rf ui/node_modules node_modules
 
 # Run development server with hot reload (Python FastAPI server on port 8000)
-dev: build
-	@test -d .venv || (echo "Creating virtual environment in .venv..." && python3 -m venv .venv)
-	@echo "Installing python dependencies..."
-	@$(PIP) install -r server/requirements.txt uvicorn 2>/dev/null || $(PIP) install --break-system-packages -r server/requirements.txt uvicorn
+dev: venv build
 	@echo "Starting FastAPI server on http://0.0.0.0:8000..."
-	cd server && $(PYTHON) -m uvicorn main:app --host 0.0.0.0 --reload --port 8000
+	cd server && "$(VENV_PYTHON)" -m uvicorn main:app --host 0.0.0.0 --reload --port 8000
 
 # Preview production build
-preview: build
-	@test -d .venv || (echo "Creating virtual environment in .venv..." && python3 -m venv .venv)
-	@echo "Installing python dependencies..."
-	@$(PIP) install -r server/requirements.txt uvicorn 2>/dev/null || $(PIP) install --break-system-packages -r server/requirements.txt uvicorn
+preview: venv build
 	@echo "Starting production server on http://0.0.0.0:8000..."
-	cd server && $(PYTHON) -m uvicorn main:app --host 0.0.0.0 --port 8000
+	cd server && "$(VENV_PYTHON)" -m uvicorn main:app --host 0.0.0.0 --port 8000
 
 # Stop running servers (kills processes on port 8000)
 stop:

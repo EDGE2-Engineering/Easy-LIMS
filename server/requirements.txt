@@ -6,4 +6,6 @@ python-dotenv
 psycopg2-binary
 python-multipart
 websockets>=12.0
-reportlab
+pillow
+reportlab<5; python_version < "3.10"
+reportlab; python_version >= "3.10"

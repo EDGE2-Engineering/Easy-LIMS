@@ -127,4 +127,5 @@ ALTER TABLE material_inward_register ADD COLUMN IF NOT EXISTS field_tests JSONB 
 -- 10. Jobs Auxiliary Columns
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS is_nabl_project BOOLEAN NOT NULL DEFAULT FALSE;
 CREATE INDEX IF NOT EXISTS idx_jobs_is_nabl_project ON jobs(is_nabl_project);
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS site_layout_image TEXT;
 

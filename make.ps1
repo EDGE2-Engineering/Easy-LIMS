@@ -89,24 +89,65 @@ function Invoke-Clean {
 }
 
 function Get-SystemPython {
-    if (Get-Command py -ErrorAction SilentlyContinue) { return "py" }
-    try {
-        $out = & python --version 2>&1
-        if ($LASTEXITCODE -eq 0) { return "python" }
-    } catch {}
-    $known = "$env:LOCALAPPDATA\Programs\Python\Python314\python.exe"
-    if (Test-Path $known) { return $known }
-    return "python"
+    foreach ($candidate in @("python3.12", "python3.13", "python3.14", "python3.11", "python3.10", "python", "python3")) {
+        if (Get-Command $candidate -ErrorAction SilentlyContinue) {
+            try {
+                & $candidate -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" 2>$null
+                if ($LASTEXITCODE -eq 0) { return $candidate }
+            } catch {}
+        }
+    }
+    foreach ($ver in @("Python312", "Python313", "Python314", "Python311", "Python310")) {
+        $known = "$env:LOCALAPPDATA\Programs\Python\$ver\python.exe"
+        if (Test-Path $known) { return $known }
+    }
+    if (Get-Command py -ErrorAction SilentlyContinue) {
+        try {
+            & py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" 2>$null
+            if ($LASTEXITCODE -eq 0) { return "py" }
+        } catch {}
+    }
+    return $null
+}
+
+function Assert-SystemPython {
+    $sysPy = Get-SystemPython
+    if (-not $sysPy) {
+        $foundVer = ""
+        if (Get-Command python -ErrorAction SilentlyContinue) {
+            $foundVer = " (found: $(& python --version 2>&1))"
+        }
+        Write-Host ""
+        Write-Host "[ERROR] Python 3.10+ was not found$foundVer." -ForegroundColor Red
+        Write-Host "        Easy-LIMS requires Python 3.10+ (Python 3.12 recommended, needed for PDF report generation)." -ForegroundColor Red
+        Write-Host "        Please install Python 3.12 and re-run:" -ForegroundColor Yellow
+        Write-Host "          winget install Python.Python.3.12" -ForegroundColor Yellow
+        Write-Host "          Or download from: https://www.python.org/downloads/" -ForegroundColor Yellow
+        Write-Host ""
+        exit 1
+    }
+    return $sysPy
 }
 
 function Ensure-Venv {
     $venvPy = "$PSScriptRoot\.venv\Scripts\python.exe"
+    if (Test-Path $venvPy) {
+        & $venvPy -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" 2>$null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "Existing .venv uses Python < 3.10. Recreating .venv with Python 3.10+..." -ForegroundColor Yellow
+            Remove-Item -Recurse -Force "$PSScriptRoot\.venv"
+        }
+    }
     if (-not (Test-Path $venvPy)) {
-        Write-Host "Virtual environment not found. Creating .venv..." -ForegroundColor Green
-        $sysPy = Get-SystemPython
-        & $sysPy -m venv "$PSScriptRoot\.venv"
+        $sysPy = Assert-SystemPython
+        Write-Host "Virtual environment not found. Creating .venv using $sysPy..." -ForegroundColor Green
+        if ($sysPy -eq "py") {
+            & py -3 -m venv "$PSScriptRoot\.venv"
+        } else {
+            & $sysPy -m venv "$PSScriptRoot\.venv"
+        }
         if (-not (Test-Path $venvPy)) {
-            Write-Error "Failed to create .venv. Please make sure Python is installed."
+            Write-Error "Failed to create .venv. Please install Python 3.10+ (Python 3.12 recommended) from https://www.python.org/downloads/."
             exit 1
         }
     }
@@ -118,6 +159,9 @@ function Invoke-Dev {
     $py = Ensure-Venv
     Write-Host "Installing Python dependencies..." -ForegroundColor Green
     & $py -m pip install -r server/requirements.txt uvicorn
+    Write-Host "Verifying PDF report generator engine..." -ForegroundColor Green
+    & $py -c "import sys; sys.path.insert(0, 'server'); import report_generator"
+    if ($LASTEXITCODE -ne 0) { exit 1 }
     Write-Host "Starting FastAPI server on http://0.0.0.0:8000..." -ForegroundColor Green
     & $py -m uvicorn main:app --app-dir "$PSScriptRoot\server" --reload-dir "$PSScriptRoot\server" --host 0.0.0.0 --reload --port 8000
 }
@@ -127,6 +171,9 @@ function Invoke-Preview {
     $py = Ensure-Venv
     Write-Host "Installing Python dependencies..." -ForegroundColor Green
     & $py -m pip install -r server/requirements.txt uvicorn
+    Write-Host "Verifying PDF report generator engine..." -ForegroundColor Green
+    & $py -c "import sys; sys.path.insert(0, 'server'); import report_generator"
+    if ($LASTEXITCODE -ne 0) { exit 1 }
     Write-Host "Starting FastAPI server on http://0.0.0.0:8000..." -ForegroundColor Green
     & $py -m uvicorn main:app --app-dir "$PSScriptRoot\server" --host 0.0.0.0 --port 8000
 }

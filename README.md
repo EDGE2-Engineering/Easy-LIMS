@@ -1,5 +1,14 @@
 ### EDGE2 Easy LIMS
 
+#### Prerequisites
+- **Python 3.10+** (**Python 3.12 recommended** — required for the FastAPI backend and ReportLab PDF report generation):
+  - **macOS (Homebrew):** `brew install python@3.12`
+  - **Ubuntu / Debian:** `sudo apt update && sudo apt install python3.12 python3.12-venv`
+  - **Windows:** `winget install Python.Python.3.12` (or download from https://www.python.org/downloads/)
+- **Node.js 20+** and **npm** (for building the React UI)
+
+> **Note:** `make dev` / `make venv` (and `.\make.ps1 dev` on Windows) automatically checks for Python 3.10+, creates `.venv` with the detected Python 3.10+ interpreter, installs Python dependencies (`server/requirements.txt`, including `reportlab` and `pillow`), and verifies the PDF report generator. If Python 3.10+ is not installed, `make` will stop and prompt you to install it.
+
 #### Database Setup
 1. Configure your database connection in `.env` (or set `DATABASE_URL` / `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT`, `DB_NAME`).
 2. Apply the database schema and default seeds:
@@ -10,6 +19,10 @@
 #### Starting Development Server
 ```bash
 make dev
+```
+On Windows (PowerShell):
+```powershell
+.\make.ps1 dev
 ```
 
 <!-- 

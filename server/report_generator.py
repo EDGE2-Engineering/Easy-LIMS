@@ -7,6 +7,7 @@ for EDGE2 Engineering Solutions India Pvt. Ltd.
 and lab tests are dynamically rendered from input data.
 """
 
+import base64
 import io
 import math
 import os
@@ -167,14 +168,17 @@ class MasterReportCanvas(canvas.Canvas):
                 except Exception:
                     pass
 
-            self.setFont("Helvetica-Bold", 8)
+            self.setFont("Helvetica-Bold", 8.5)
             self.setFillColor(NAVY_BLUE)
-            self.drawRightString(w - MARGIN, h - 22, COMPANY_LEGAL_NAME)
+            self.drawRightString(w - MARGIN, h - 24, f"{COMPANY_LEGAL_NAME},")
 
-            self.setFont("Helvetica", 6.5)
+            self.setFont("Helvetica", 7)
             self.setFillColor(colors.HexColor("#4b5563"))
-            self.drawRightString(w - MARGIN, h - 31, COMPANY_SERVICES[:105] + "...")
-            self.drawRightString(w - MARGIN, h - 39, COMPANY_ADDRESS)
+            self.drawRightString(
+                w - MARGIN,
+                h - 35,
+                "'Shivaganga Arcade', B35/130 6th Cross, 6th Block, Vishweshwaraiah Layout, Ullal Upanagar, Bangalore- 560056",
+            )
 
             # Header thin line
             self.setStrokeColor(NAVY_BLUE)
@@ -182,35 +186,50 @@ class MasterReportCanvas(canvas.Canvas):
             self.line(MARGIN, h - 44, w - MARGIN, h - 44)
 
             # Running Footer
+            footer_rule_y = 38
             self.setStrokeColor(colors.HexColor("#94a3b8"))
             self.setLineWidth(0.5)
-            self.line(MARGIN, 32, w - MARGIN, 32)
+            self.line(MARGIN, footer_rule_y, w - MARGIN, footer_rule_y)
 
             # Page numbering: Page 3 is Page 1
             doc_page = self._pageNumber - 2
             page_label = f"Page {doc_page}"
             self.setFont("Helvetica-Bold", 8)
             self.setFillColor(colors.HexColor("#475569"))
-            self.drawRightString(w - MARGIN, 22, page_label)
+            self.drawRightString(w - MARGIN, 21, page_label)
 
-            # Wrap footer text cleanly so it never truncates or overlaps page number
+            # Wrap footer text cleanly with project name & location (matching Cover Page),
+            # staying strictly within page height and never overlapping the page number
             footer_font = "Helvetica"
-            footer_font_size = 7.5
             page_label_width = self.stringWidth(page_label, "Helvetica-Bold", 8)
             max_footer_width = max(100, (w - 2 * MARGIN) - page_label_width - 18)
-            footer_text = f"Geotechnical Investigation for {self.project_name}"
-            footer_lines = simpleSplit(footer_text, footer_font, footer_font_size, max_footer_width)
-            if len(footer_lines) >= 3:
-                footer_font_size = 6.5
-                footer_lines = simpleSplit(footer_text, footer_font, footer_font_size, max_footer_width)
+
+            proj_clean = (self.project_name or "Geotechnical Investigation").strip()
+            loc_clean = (self.location or "").strip()
+            if loc_clean:
+                footer_text = f"Geotechnical Investigation for \u201c{proj_clean} at {loc_clean}\u201d."
+            else:
+                footer_text = f"Geotechnical Investigation for \u201c{proj_clean}\u201d."
+
+            footer_font_size = 7.5
+            line_height = 9.0
+            footer_lines = [footer_text]
+            max_footer_height = 26.0
+            for candidate_size in (7.5, 7.0, 6.5, 6.0, 5.5, 5.0):
+                candidate_lh = candidate_size + 1.5
+                candidate_lines = simpleSplit(footer_text, footer_font, candidate_size, max_footer_width)
+                footer_font_size = candidate_size
+                line_height = candidate_lh
+                footer_lines = candidate_lines
+                if len(candidate_lines) * candidate_lh <= max_footer_height:
+                    break
+
+            if len(footer_lines) > 1 and (len(footer_lines) - 1) * line_height > 23.0:
+                line_height = 23.0 / (len(footer_lines) - 1)
 
             self.setFont(footer_font, footer_font_size)
-            line_height = (
-                footer_font_size + 1.5
-                if len(footer_lines) <= 3
-                else 20.0 / max(len(footer_lines) - 1, 1)
-            )
-            y_pos = 22 if len(footer_lines) <= 2 else 24
+            total_span = (len(footer_lines) - 1) * line_height
+            y_pos = min(31.0, 21.0 + total_span / 2.0)
             for line in footer_lines:
                 self.drawString(MARGIN, y_pos, line)
                 y_pos -= line_height
@@ -344,21 +363,31 @@ def get_styles():
             "SectionHeading",
             parent=ss["Normal"],
             fontName="Times-Bold",
-            fontSize=11.5,
-            leading=15,
+            fontSize=14,
+            leading=18,
             textColor=NAVY_BLUE,
-            spaceBefore=8,
+            spaceBefore=10,
             spaceAfter=4,
         ),
         "SubSectionHeading": ParagraphStyle(
             "SubSectionHeading",
             parent=ss["Normal"],
             fontName="Times-Bold",
-            fontSize=10,
-            leading=13.5,
-            textColor=BORDER_BLACK,
-            spaceBefore=6,
+            fontSize=12,
+            leading=15.5,
+            textColor=NAVY_BLUE,
+            spaceBefore=8,
             spaceAfter=3,
+        ),
+        "SubSubSectionHeading": ParagraphStyle(
+            "SubSubSectionHeading",
+            parent=ss["Normal"],
+            fontName="Times-BoldItalic",
+            fontSize=12,
+            leading=15.5,
+            textColor=NAVY_BLUE,
+            spaceBefore=6,
+            spaceAfter=2,
         ),
         "BodyJustified": ParagraphStyle(
             "BodyJustified",
@@ -461,30 +490,48 @@ def get_styles():
     return styles
 
 
-def format_display_date(date_val: Any) -> str:
+def format_report_date(date_val: Any, fallback_today: bool = True) -> str:
+    """Formats any supported date value strictly as dd-mm-yyyy (e.g. 20-12-2026)."""
     if not date_val:
-        now = datetime.now()
-        day_suffix = "th"
-        if now.day in [1, 21, 31]:
-            day_suffix = "st"
-        elif now.day in [2, 22]:
-            day_suffix = "nd"
-        elif now.day in [3, 23]:
-            day_suffix = "rd"
-        return f"{now.day}<sup>{day_suffix}</sup> {now.strftime('%B %Y')}"
+        return datetime.now().strftime("%d-%m-%Y") if fallback_today else "-"
+
+    if isinstance(date_val, datetime):
+        return date_val.strftime("%d-%m-%Y")
+
     s = str(date_val).strip()
+    if not s:
+        return datetime.now().strftime("%d-%m-%Y") if fallback_today else "-"
+
+    iso_part = s.replace("Z", "+00:00").split("T")[0].split(" ")[0].strip()
     try:
-        dt = datetime.fromisoformat(s.replace("Z", "+00:00").split("T")[0])
-        day_suffix = "th"
-        if dt.day in [1, 21, 31]:
-            day_suffix = "st"
-        elif dt.day in [2, 22]:
-            day_suffix = "nd"
-        elif dt.day in [3, 23]:
-            day_suffix = "rd"
-        return f"{dt.day}<sup>{day_suffix}</sup> {dt.strftime('%B %Y')}"
+        dt = datetime.fromisoformat(iso_part)
+        return dt.strftime("%d-%m-%Y")
     except Exception:
-        return s
+        pass
+
+    for fmt in (
+        "%Y-%m-%d",
+        "%d-%m-%Y",
+        "%d/%m/%Y",
+        "%Y/%m/%d",
+        "%d-%m-%y",
+        "%d/%m/%y",
+        "%d %b %Y",
+        "%d %B %Y",
+        "%b %d, %Y",
+        "%B %d, %Y",
+    ):
+        for candidate in (iso_part, s):
+            try:
+                return datetime.strptime(candidate, fmt).strftime("%d-%m-%Y")
+            except ValueError:
+                continue
+
+    return s
+
+
+def format_display_date(date_val: Any) -> str:
+    return format_report_date(date_val, fallback_today=True)
 
 
 def compute_n_value(row: Dict[str, Any], method_of_boring: str = "") -> str:
@@ -556,79 +603,94 @@ def get_strata_at_depth(bh_logs: List[Dict[str, Any]], depth: float) -> str:
     return last.get("soilType") or last.get("description") or "Soil"
 
 
-def build_schematic_location_plan(num_boreholes: int = 4) -> Drawing:
-    """Builds the schematic Borehole Location Plan matching Page 12 of the Master Copy."""
-    d = Drawing(450, 600)
+def build_site_layout_page_flowable(site_layout_b64: Optional[str]) -> Optional[Table]:
+    """Builds a full-frame centered flowable for the uploaded job site layout base64 image."""
+    if not site_layout_b64 or not isinstance(site_layout_b64, str):
+        return None
 
-    # Outer border
-    d.add(Rect(0, 0, 450, 600, fillColor=None, strokeColor=colors.HexColor("#64748b"), strokeWidth=0.5))
+    raw = site_layout_b64.strip()
+    if not raw:
+        return None
 
-    # Compass (top right)
-    cx, cy = 380, 520
-    d.add(Line(cx - 30, cy, cx + 30, cy, strokeColor=colors.black, strokeWidth=1.5))
-    d.add(Line(cx, cy - 30, cx, cy + 30, strokeColor=colors.black, strokeWidth=1.5))
-    d.add(String(cx - 3, cy + 35, "N", fontName="Helvetica-Bold", fontSize=12, fillColor=colors.HexColor("#dc2626")))
-    d.add(String(cx - 3, cy - 42, "S", fontName="Helvetica-Bold", fontSize=12, fillColor=colors.HexColor("#dc2626")))
-    d.add(String(cx + 35, cy - 4, "E", fontName="Helvetica-Bold", fontSize=12, fillColor=colors.HexColor("#dc2626")))
-    d.add(String(cx - 45, cy - 4, "W", fontName="Helvetica-Bold", fontSize=12, fillColor=colors.HexColor("#dc2626")))
+    if "," in raw and raw.lower().startswith("data:"):
+        raw = raw.split(",", 1)[1].strip()
 
-    # Road on top
-    d.add(Line(50, 540, 310, 540, strokeColor=colors.black, strokeWidth=1))
-    d.add(Line(50, 520, 310, 520, strokeColor=colors.black, strokeWidth=1))
-    d.add(String(160, 527, "Road", fontName="Helvetica-Bold", fontSize=9))
+    try:
+        img_bytes = base64.b64decode(raw, validate=False)
+        pil_img = PILImage.open(io.BytesIO(img_bytes))
+        pil_img.load()
+    except Exception:
+        return None
 
-    # Boundary Box
-    bx, by, bw, bh = 60, 80, 260, 410
-    d.add(Rect(bx, by, bw, bh, fillColor=None, strokeColor=colors.black, strokeWidth=1.5))
+    orig_w, orig_h = pil_img.size
+    if orig_w <= 0 or orig_h <= 0:
+        return None
 
-    # Dimensions
-    d.add(String(170, 500, "220 Ft", fontName="Helvetica-Bold", fontSize=9))
-    d.add(String(170, 65, "220 Ft", fontName="Helvetica-Bold", fontSize=9))
-    d.add(String(35, 280, "345 Ft", fontName="Helvetica-Bold", fontSize=9))
-    d.add(String(330, 280, "345 Ft", fontName="Helvetica-Bold", fontSize=9))
+    # Normalize alpha/palette images onto a clean white background for consistent PDF rendering
+    if pil_img.mode in ("RGBA", "LA") or (pil_img.mode == "P" and "transparency" in pil_img.info):
+        rgba = pil_img.convert("RGBA")
+        bg = PILImage.new("RGB", rgba.size, (255, 255, 255))
+        bg.paste(rgba, mask=rgba.split()[3])
+        pil_img = bg
+    elif pil_img.mode != "RGB":
+        pil_img = pil_img.convert("RGB")
 
-    # Boreholes coordinates layout
-    all_bhs = [
-        ("BH-01", 120, 420),
-        ("BH-02", 240, 420),
-        ("BH-04", 130, 160),
-        ("BH-03", 240, 160),
-    ]
-    bhs = all_bhs[:max(1, min(num_boreholes, 4))]
+    out_buf = io.BytesIO()
+    pil_img.save(out_buf, format="PNG")
+    out_buf.seek(0)
 
-    for name, x, y in bhs:
-        # Crosshair & Circle
-        d.add(Circle(x, y, 7, fillColor=colors.white, strokeColor=colors.black, strokeWidth=1))
-        d.add(Line(x - 10, y, x + 10, y, strokeColor=colors.black, strokeWidth=0.8))
-        d.add(Line(x, y - 10, x, y + 10, strokeColor=colors.black, strokeWidth=0.8))
-        d.add(String(x - 15, y + 14, name, fontName="Helvetica-Bold", fontSize=8.5))
+    # Frame usable interior (frame_p has default leftPadding=6, rightPadding=6, height = P_HEIGHT - 92)
+    frame_w = USABLE_P_WIDTH - 12
+    frame_h = P_HEIGHT - 92 - 2
+    max_img_w = frame_w - 16
+    max_img_h = frame_h - 16
 
-    # Offset guidelines
-    if num_boreholes >= 1:
-        d.add(Line(60, 420, 113, 420, strokeColor=colors.black, strokeWidth=0.5))
-        d.add(String(75, 410, "40 Ft", fontName="Helvetica-Bold", fontSize=7.5))
-        d.add(Line(120, 490, 120, 427, strokeColor=colors.black, strokeWidth=0.5))
-        d.add(String(125, 450, "70 Ft", fontName="Helvetica-Bold", fontSize=7.5))
+    scale = min(max_img_w / float(orig_w), max_img_h / float(orig_h))
+    draw_w = orig_w * scale
+    draw_h = orig_h * scale
 
-    if num_boreholes >= 2:
-        d.add(Line(247, 420, 320, 420, strokeColor=colors.black, strokeWidth=0.5))
-        d.add(String(260, 410, "40 Ft", fontName="Helvetica-Bold", fontSize=7.5))
-        d.add(Line(240, 490, 240, 427, strokeColor=colors.black, strokeWidth=0.5))
-        d.add(String(220, 450, "73 Ft", fontName="Helvetica-Bold", fontSize=7.5))
+    rl_img = Image(out_buf, width=draw_w, height=draw_h)
+    rl_img.hAlign = "CENTER"
 
-    if num_boreholes >= 3:
-        d.add(Line(247, 160, 320, 160, strokeColor=colors.black, strokeWidth=0.5))
-        d.add(String(260, 168, "40 Ft", fontName="Helvetica-Bold", fontSize=7.5))
-        d.add(Line(240, 80, 240, 153, strokeColor=colors.black, strokeWidth=0.5))
-        d.add(String(225, 110, "50 Ft", fontName="Helvetica-Bold", fontSize=7.5))
+    centered_table = Table([[rl_img]], colWidths=[frame_w], rowHeights=[frame_h])
+    centered_table.setStyle(
+        TableStyle([
+            ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 0),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+            ("TOPPADDING", (0, 0), (-1, -1), 0),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+        ])
+    )
+    return centered_table
 
-    if num_boreholes >= 4:
-        d.add(Line(60, 160, 123, 160, strokeColor=colors.black, strokeWidth=0.5))
-        d.add(String(80, 168, "60 Ft", fontName="Helvetica-Bold", fontSize=7.5))
-        d.add(Line(130, 80, 130, 153, strokeColor=colors.black, strokeWidth=0.5))
-        d.add(String(135, 110, "50 Ft", fontName="Helvetica-Bold", fontSize=7.5))
 
-    return d
+def has_pile_recommendation(form_data: Dict[str, Any]) -> bool:
+    """Returns True if the report includes a pile foundation recommendation or pile capacity inputs."""
+    rec_types = form_data.get("recommendationTypes") or {}
+    if isinstance(rec_types, dict) and bool(rec_types.get("pile")):
+        return True
+    if form_data.get("pileRecommendation") or form_data.get("hasPileRecommendation"):
+        return True
+    for key in ("pileCapacity", "pileCalculations", "pileDetails", "pileRecommendations"):
+        if form_data.get(key):
+            return True
+    for bh_item in form_data.get("sbcDetails") or []:
+        entries = bh_item if isinstance(bh_item, list) else [bh_item]
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            for fkey in ("sbcFootingType", "foundationType", "recommendationType"):
+                fval = str(entry.get(fkey) or "").lower()
+                if "pile" in fval and "sheet pile" not in fval:
+                    return True
+    custom_rec = str(form_data.get("recommendations") or "").strip()
+    if custom_rec:
+        cleaned = re.sub(r"\bsheet\s+piles?\b", "", custom_rec, flags=re.IGNORECASE)
+        if re.search(r"\bpiles?\b", cleaned, flags=re.IGNORECASE):
+            return True
+    return False
 
 
 def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
@@ -642,7 +704,7 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
 
     # Document Template with Portrait and Landscape Templates
     frame_p = Frame(MARGIN, 46, USABLE_P_WIDTH, P_HEIGHT - 92, id="frame_portrait", topPadding=0, bottomPadding=0)
-    frame_l = Frame(MARGIN, 40, USABLE_L_WIDTH, L_HEIGHT - 80, id="frame_landscape", topPadding=0, bottomPadding=0)
+    frame_l = Frame(MARGIN, 44, USABLE_L_WIDTH, L_HEIGHT - 84, id="frame_landscape", topPadding=0, bottomPadding=0)
 
     template_p = PageTemplate(id="portrait", frames=frame_p, pagesize=(P_WIDTH, P_HEIGHT))
     template_l = PageTemplate(id="landscape", frames=frame_l, pagesize=(L_WIDTH, L_HEIGHT))
@@ -675,8 +737,8 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
     location_short = location.split(",")[0].strip() if location else "Site Location"
     client_name = form_data.get("client") or form_data.get("client_name") or "Client"
     client_address = form_data.get("clientAddress") or ""
-    survey_date_display = format_display_date(form_data.get("surveyDate") or form_data.get("reportCreatedOn"))
-    survey_date_raw = str(form_data.get("surveyDate") or form_data.get("reportCreatedOn") or datetime.now().strftime("%d-%m-%Y")).split("T")[0]
+    survey_date_display = format_report_date(form_data.get("surveyDate") or form_data.get("reportCreatedOn"))
+    survey_date_raw = format_report_date(form_data.get("surveyDate") or form_data.get("reportCreatedOn"))
     method_of_boring = form_data.get("methodOfBoring") or "Manual-Augering"
 
     borehole_logs = form_data.get("boreholeLogs") or []
@@ -687,8 +749,32 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
     site_photos = form_data.get("sitePhotos") or []
     latitudes = form_data.get("latitudes") or []
     longitudes = form_data.get("longitudes") or []
+    start_dates = form_data.get("startDates") or []
+    completion_dates = form_data.get("completionDates") or []
+    gwt_values = form_data.get("gwtValues") or form_data.get("gwts") or []
     bh_locations = form_data.get("locations") or []
     bh_structure_types = form_data.get("structureTypes") or []
+
+    def get_bh_start_date(idx: int) -> str:
+        if idx < len(start_dates) and start_dates[idx] not in (None, ""):
+            val = str(start_dates[idx]).strip()
+            if val:
+                return format_report_date(val)
+        return survey_date_raw
+
+    def get_bh_completion_date(idx: int) -> str:
+        if idx < len(completion_dates) and completion_dates[idx] not in (None, ""):
+            val = str(completion_dates[idx]).strip()
+            if val:
+                return format_report_date(val)
+        return survey_date_raw
+
+    def get_bh_gwt(idx: int) -> str:
+        if idx < len(gwt_values) and gwt_values[idx] not in (None, ""):
+            val = str(gwt_values[idx]).strip()
+            if val:
+                return val
+        return "-"
 
     num_boreholes = max(len(borehole_logs), len(sub_soil_data), len(max_depths), len(sbc_details), 1)
 
@@ -754,6 +840,22 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
         Paragraph("<b>Item Description</b>", styles["TableCellBoldLeft"]),
         Paragraph("<b>Page No.</b>", styles["TableHeaderCenter"]),
     ]
+    site_layout_flowable = build_site_layout_page_flowable(
+        form_data.get("siteLayoutImage") or form_data.get("site_layout_image")
+    )
+    has_site_layout = site_layout_flowable is not None
+    annexure_i_index_label = (
+        "<b>Annexure I: Borehole Location Identification &amp; Field Bore log Data</b>"
+        if has_site_layout
+        else "<b>Annexure I: Field Bore log Data</b>"
+    )
+    pile_recommended = has_pile_recommendation(form_data)
+    annexure_iii_index_label = (
+        "<b>Annexure III: Sample calculation for soil SBC &amp; pile capacity</b>"
+        if pile_recommended
+        else "<b>Annexure III: Sample Calculation for Safe Bearing Capacity</b>"
+    )
+
     index_rows = [
         index_header,
         index_cols,
@@ -766,9 +868,9 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
         [Paragraph("<b>7</b>", styles["TableCellBoldCenter"]), Paragraph("<b>Recommendations</b>", styles["TableCellBoldLeft"]), Paragraph("<b>08</b>", styles["TableCellBoldCenter"])],
         [Paragraph("<b>8</b>", styles["TableCellBoldCenter"]), Paragraph("<b>Project Closeout</b>", styles["TableCellBoldLeft"]), Paragraph("<b>08</b>", styles["TableCellBoldCenter"])],
         [Paragraph("<b>9</b>", styles["TableCellBoldCenter"]), Paragraph("<b>References</b>", styles["TableCellBoldLeft"]), Paragraph("<b>09</b>", styles["TableCellBoldCenter"])],
-        ["", Paragraph("<b>Annexure I: Borehole Location Identification & Field Bore log Data</b>", styles["TableCellBoldLeft"]), Paragraph("<b>10</b>", styles["TableCellBoldCenter"])],
+        ["", Paragraph(annexure_i_index_label, styles["TableCellBoldLeft"]), Paragraph("<b>10</b>", styles["TableCellBoldCenter"])],
         ["", Paragraph("<b>Annexure II: Summary of Lab Test Results</b>", styles["TableCellBoldLeft"]), Paragraph("<b>16</b>", styles["TableCellBoldCenter"])],
-        ["", Paragraph("<b>Annexure III: Sample Calculation for Safe Bearing Capacity</b>", styles["TableCellBoldLeft"]), Paragraph("<b>18</b>", styles["TableCellBoldCenter"])],
+        ["", Paragraph(annexure_iii_index_label, styles["TableCellBoldLeft"]), Paragraph("<b>18</b>", styles["TableCellBoldCenter"])],
         ["", Paragraph("<b>Annexure IV: Samples/ Cores & Site Photographs</b>", styles["TableCellBoldLeft"]), Paragraph("<b>21</b>", styles["TableCellBoldCenter"])],
     ]
 
@@ -862,8 +964,8 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
             Paragraph(depth_str, styles["TableCellCenter"]),
             Paragraph(lat_val, styles["TableCellCenter"]),
             Paragraph(lon_val, styles["TableCellCenter"]),
-            Paragraph(survey_date_raw, styles["TableCellCenter"]),
-            Paragraph(survey_date_raw, styles["TableCellCenter"]),
+            Paragraph(escape(get_bh_start_date(i)), styles["TableCellCenter"]),
+            Paragraph(escape(get_bh_completion_date(i)), styles["TableCellCenter"]),
         ])
 
     t_bh_summary = Table(bh_table_data, colWidths=[28, 48, 115, 62, 70, 48, 48, 52, 52])
@@ -962,11 +1064,25 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
             styles["BodyJustified"],
         )
     )
+    non_gwt_tokens = ("", "-", "not encountered", "not found", "nil", "none", "na", "n/a")
+    encountered_gwts = []
+    for idx_g in range(num_boreholes):
+        g_val = get_bh_gwt(idx_g)
+        if g_val.lower() not in non_gwt_tokens:
+            try:
+                float(g_val)
+                formatted_g = f"{g_val} m"
+            except ValueError:
+                formatted_g = g_val
+            encountered_gwts.append(f"BH-{str(idx_g + 1).zfill(2)}: {escape(formatted_g)}")
+
     raw_gwt = (form_data.get("groundWaterTable") or "").strip()
-    if not raw_gwt or raw_gwt.lower() in ("not encountered", "not found", "nil", "none", "na", "-"):
+    if encountered_gwts:
+        gwt_sentence = f"Ground water table was encountered at {', '.join(encountered_gwts)} below existing ground level."
+    elif not raw_gwt or raw_gwt.lower() in non_gwt_tokens:
         gwt_sentence = "Ground water table was not encountered in any of the boreholes during the sampling activity."
     else:
-        gwt_sentence = raw_gwt
+        gwt_sentence = escape(raw_gwt)
 
     story.append(Spacer(1, 4))
 
@@ -1502,7 +1618,7 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
     story.append(PageBreak())
 
     # -------------------------------------------------------------
-    # PAGE 8: 7.0 RECOMMENDATIONS, 8.0 CLOSEOUT, 9.0 REFERENCES
+    # PAGE 8: 7.0 RECOMMENDATIONS, 8.0 CLOSEOUT
     # -------------------------------------------------------------
     story.append(Paragraph("7.0   RECOMMENDATIONS", styles["SectionHeading"]))
     material_type = (
@@ -1611,8 +1727,11 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
         ])
     )
     story.append(t_sig_doc)
-    story.append(Spacer(1, 8))
+    story.append(PageBreak())
 
+    # -------------------------------------------------------------
+    # PAGE 9: 9.0 REFERENCES
+    # -------------------------------------------------------------
     story.append(Paragraph("9.0   REFERENCES", styles["SectionHeading"]))
     refs = [
         "1. IS 1892 (2021): Subsurface Investigation for Foundations - Code of Practice.",
@@ -1628,18 +1747,22 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
     # -------------------------------------------------------------
     # PAGE 10: ANNEXURE-I DIVIDER
     # -------------------------------------------------------------
-    story.append(Spacer(1, 180))
-    story.append(Paragraph("ANNEXURE-I", styles["DividerTitle"]))
-    story.append(Paragraph("(Borehole Location<br/>Identification)", styles["DividerSubtitle"]))
-    story.append(Paragraph("&amp;", styles["DividerSubtitle"]))
-    story.append(Paragraph("(Field Bore log Data)", styles["DividerSubtitle"]))
-    story.append(PageBreak())
+    if has_site_layout:
+        story.append(Spacer(1, 180))
+        story.append(Paragraph("ANNEXURE-I", styles["DividerTitle"]))
+        story.append(Paragraph("(Borehole Location<br/>Identification)", styles["DividerSubtitle"]))
+        story.append(Paragraph("&amp;", styles["DividerSubtitle"]))
+        story.append(Paragraph("(Field Bore log Data)", styles["DividerSubtitle"]))
 
-    # -------------------------------------------------------------
-    # PAGE 11: BOREHOLE LOCATION PLAN
-    # -------------------------------------------------------------
-    story.append(Spacer(1, 10))
-    story.append(build_schematic_location_plan(num_boreholes=num_boreholes))
+        # -------------------------------------------------------------
+        # PAGE 11: UPLOADED SITE LAYOUT / BOREHOLE LOCATION PLAN
+        # -------------------------------------------------------------
+        story.append(PageBreak())
+        story.append(site_layout_flowable)
+    else:
+        story.append(Spacer(1, 200))
+        story.append(Paragraph("ANNEXURE-I", styles["DividerTitle"]))
+        story.append(Paragraph("(Field Bore log Data)", styles["DividerSubtitle"]))
 
     # -------------------------------------------------------------
     # PAGES 12+: BORE LOG DATA SHEETS (LANDSCAPE, 100% DYNAMIC)
@@ -1717,7 +1840,7 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
                 Paragraph("<b>Method of Boring</b>", styles["TableCellBoldCenter"]),
                 Paragraph(":", styles["TableCellCenter"]),
                 Paragraph(method_of_boring, styles["TableCellCenter"]),
-                Paragraph("<b>Ground R.L. (m):</b>", styles["TableCellBoldCenter"]),
+                Paragraph("<b>Borehole R.L. (m):</b>", styles["TableCellBoldCenter"]),
                 Paragraph("100.000", styles["TableCellCenter"]),
             ],
             [
@@ -1727,14 +1850,14 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
                 Paragraph(":", styles["TableCellCenter"]),
                 Paragraph("150mm/Nx", styles["TableCellCenter"]),
                 Paragraph("<b>G. W.T (m):</b>", styles["TableCellBoldCenter"]),
-                Paragraph("-", styles["TableCellCenter"]),
+                Paragraph(escape(get_bh_gwt(i)), styles["TableCellCenter"]),
             ],
             [
                 Paragraph("<b>Type of Structure:</b>", styles["TableCellBoldCenter"]),
                 Paragraph(project_name[:40], styles["TableCellCenter"]),
                 Paragraph("<b>Start Date</b>", styles["TableCellBoldCenter"]),
                 Paragraph(":", styles["TableCellCenter"]),
-                Paragraph(survey_date_raw, styles["TableCellCenter"]),
+                Paragraph(escape(get_bh_start_date(i)), styles["TableCellCenter"]),
                 Paragraph("<b>Latitude (&deg;)</b>", styles["TableCellBoldCenter"]),
                 Paragraph(lat_val, styles["TableCellCenter"]),
             ],
@@ -1743,7 +1866,7 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
                 Paragraph(f"{m_dep:.2f}", styles["TableCellBoldCenter"]),
                 Paragraph("<b>Completion Date</b>", styles["TableCellBoldCenter"]),
                 Paragraph(":", styles["TableCellCenter"]),
-                Paragraph(survey_date_raw, styles["TableCellCenter"]),
+                Paragraph(escape(get_bh_completion_date(i)), styles["TableCellCenter"]),
                 Paragraph("<b>Longitude (&deg;)</b>", styles["TableCellBoldCenter"]),
                 Paragraph(lon_val, styles["TableCellCenter"]),
             ],
@@ -1872,7 +1995,7 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
                 Paragraph("<b>Description:</b>", styles["TableCellBoldCenter"]),
                 Paragraph("SPT - Standard Penetration Test", styles["TableCellCenter"]),
                 Paragraph("CR - Core Recovery", styles["TableCellCenter"]),
-                Paragraph("Ground R.L - Ground Reduced Level", styles["TableCellCenter"]),
+                Paragraph("Borehole R.L - Borehole Reduced Level", styles["TableCellCenter"]),
                 Paragraph("WS - Washed Sample", styles["TableCellCenter"]),
             ],
             [
@@ -1915,10 +2038,12 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
             ])
         )
         story.append(t_sig)
-        story.append(PageBreak())
+        if i < num_boreholes - 1:
+            story.append(PageBreak())
 
-    # Switch back to Portrait for remaining annexures
+    # Switch back to Portrait BEFORE breaking to ANNEXURE-II divider
     story.append(NextPageTemplate("portrait"))
+    story.append(PageBreak())
 
     # -------------------------------------------------------------
     # ANNEXURE-II DIVIDER
@@ -1938,7 +2063,7 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
     lab_res_rows = [
         [
             Paragraph("<b>Bore<br/>Hole</b>", styles["TableHeaderCenter"]),
-            Paragraph("<b>Location</b>", styles["TableHeaderCenter"]),
+            Paragraph("<b>Type of Structure /<br/>Location</b>", styles["TableHeaderCenter"]),
             Paragraph("<b>Depth<br/>(m)</b>", styles["TableHeaderCenter"]),
             Paragraph("<b>Moisture<br/>Content (%)</b>", styles["TableHeaderCenter"]),
             Paragraph("<b>Grain Size Distribution</b>", styles["TableHeaderCenter"]),
@@ -1956,8 +2081,8 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
             Paragraph("<b>Plasticity<br/>Index</b>", styles["TableHeaderCenter"]),
         ],
         [
-            "",
             Paragraph("<b>Test Method</b>", styles["TableCellBoldCenter"]),
+            "",
             "",
             Paragraph("<b>IS 2720<br/>Part 2: 1973</b>", styles["TableCellBoldCenter"]),
             Paragraph("<b>IS 2720 Part 4: 1985</b>", styles["TableCellBoldCenter"]),
@@ -1968,9 +2093,10 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
     ]
 
     t_lab_res_style = [
-        ("SPAN", (0, 0), (0, 2)),
+        ("SPAN", (0, 0), (0, 1)),
         ("SPAN", (1, 0), (1, 1)),
-        ("SPAN", (2, 0), (2, 2)),
+        ("SPAN", (2, 0), (2, 1)),
+        ("SPAN", (0, 2), (2, 2)),
         ("SPAN", (3, 0), (3, 1)),
         ("SPAN", (4, 0), (6, 0)),
         ("SPAN", (7, 0), (9, 0)),
@@ -1990,6 +2116,25 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
         bh_lab = lab_tests[bh_idx] if bh_idx < len(lab_tests) else []
         spt_idx = 0
 
+        bh_struct_val = (
+            str(bh_structure_types[bh_idx]).strip()
+            if bh_idx < len(bh_structure_types) and bh_structure_types[bh_idx] not in (None, "")
+            else ""
+        )
+        bh_loc_val = (
+            str(bh_locations[bh_idx]).strip()
+            if bh_idx < len(bh_locations) and bh_locations[bh_idx] not in (None, "")
+            else ""
+        )
+        if bh_struct_val and bh_loc_val:
+            bh_struct_loc_label = (
+                escape(bh_struct_val)
+                if bh_loc_val.lower() == bh_struct_val.lower()
+                else f"{escape(bh_struct_val)} / {escape(bh_loc_val)}"
+            )
+        else:
+            bh_struct_loc_label = escape(bh_struct_val or bh_loc_val or location_short)
+
         if bh_log:
             for r_idx, r in enumerate(bh_log):
                 prev_to = bh_log[r_idx - 1].get("toDepth") or bh_log[r_idx - 1].get("depth") if r_idx > 0 else 0.0
@@ -2004,7 +2149,7 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
                 dep_str = f"{f_d:.2f}-{t_d:.2f}"
                 is_ds = r.get("natureOfSampling") == "DS"
 
-                loc_cell = Paragraph(location_short, styles["TableCellCenter"])
+                loc_cell = Paragraph(bh_struct_loc_label, styles["TableCellCenter"])
                 curr_r_idx = len(lab_res_rows)
                 bh_cell = Paragraph(bh_id, styles["TableCellCenter"])
 
@@ -2062,7 +2207,7 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
                     ])
         else:
             curr_r_idx = len(lab_res_rows)
-            loc_cell = Paragraph(location_short, styles["TableCellCenter"])
+            loc_cell = Paragraph(bh_struct_loc_label, styles["TableCellCenter"])
             lab_res_rows.append([
                 Paragraph(bh_id, styles["TableCellCenter"]),
                 loc_cell,
@@ -2080,15 +2225,20 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
     # -------------------------------------------------------------
     # ANNEXURE-III DIVIDER
     # -------------------------------------------------------------
+    annexure_iii_subtitle = (
+        "(Sample calculation for soil SBC &amp; pile capacity)"
+        if pile_recommended
+        else "(Sample Calculation for Soil SBC)"
+    )
     story.append(Spacer(1, 200))
     story.append(Paragraph("ANNEXURE-III", styles["DividerTitle"]))
-    story.append(Paragraph("(Sample Calculation for Soil SBC)", styles["DividerSubtitle"]))
+    story.append(Paragraph(annexure_iii_subtitle, styles["DividerSubtitle"]))
     story.append(PageBreak())
 
     # -------------------------------------------------------------
     # SBC CALCULATIONS (SHEAR & SETTLEMENT CRITERIA - DYNAMIC)
     # -------------------------------------------------------------
-    t_calc_title = Table([[Paragraph("<b>CALCULATION OF BEARING CAPACITY BASED ON SHEAR CRITERIA AS PER IS : 6403</b>", styles["TableHeaderCenter"])]], colWidths=[USABLE_P_WIDTH])
+    t_calc_title = Table([[Paragraph("<b>CALCULATION OF BEARING CAPACITY BASED ON SHEAR CRITERIA AS PER IS 6403:1981</b>", styles["TableHeaderCenter"])]], colWidths=[USABLE_P_WIDTH])
     t_calc_title.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, -1), PEACH_HEADER),
         ("BOX", (0, 0), (-1, -1), 0.5, BORDER_BLACK),
@@ -2100,13 +2250,28 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
     story.append(Spacer(1, 8))
 
     sample_sbc = {}
-    for bh_s in sbc_details:
+    sample_bh_idx = 0
+    for idx_s, bh_s in enumerate(sbc_details):
         if isinstance(bh_s, list) and bh_s:
             sample_sbc = bh_s[0]
+            sample_bh_idx = idx_s
             break
         elif isinstance(bh_s, dict) and bh_s:
             sample_sbc = bh_s
+            sample_bh_idx = idx_s
             break
+
+    sample_bh_label = f"BH-{str(sample_bh_idx + 1).zfill(2)}"
+    sample_structure = (
+        str(bh_structure_types[sample_bh_idx]).strip()
+        if sample_bh_idx < len(bh_structure_types) and bh_structure_types[sample_bh_idx] not in (None, "")
+        else project_name
+    )
+    sample_location = (
+        str(bh_locations[sample_bh_idx]).strip()
+        if sample_bh_idx < len(bh_locations) and bh_locations[sample_bh_idx] not in (None, "")
+        else location_short
+    )
 
     c_b = float(sample_sbc.get("sbcB") or 2.0)
     c_l = float(sample_sbc.get("sbcL") or c_b)
@@ -2115,16 +2280,19 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
     c_c = str(sample_sbc.get("sbcC") or "0.2")
     c_phi = str(sample_sbc.get("sbcPhi") or "30.5")
     c_gamma = str(sample_sbc.get("sbcGamma") or "1.9")
-    c_strata = get_strata_at_depth(borehole_logs[0] if borehole_logs else [], c_df)
+    c_strata = get_strata_at_depth(
+        borehole_logs[sample_bh_idx] if sample_bh_idx < len(borehole_logs) else [],
+        c_df,
+    )
     c_qs = sample_sbc.get("computedQs") or 259.8
     c_qa = sample_sbc.get("computedQa") or 1227.0
 
     calc_meta = [
-        ("Structure", f": {project_name[:35]}", "Strata Description", f"= {c_strata}"),
-        ("Location", f": BH-01, {location_short}", "Standard Penetration Number (N) from SPT Test", f"= {c_n}"),
-        ("Depth from GL", f": {c_df:.1f} m", "Corrected standard Penetration Number (N)", f"= {c_n}"),
-        ("", "", "Considered Cohesion (C)", f"= {c_c} t/m²"),
-        ("", "", "Considered Angle of internal friction (Ø)", f"= {c_phi} Deg"),
+        ("Structure", f": {escape(sample_structure)}", "Strata Description", f"= {escape(c_strata)}"),
+        ("Location", f": {escape(sample_location)}", "Standard Penetration Number (N) from SPT Test", f"= {escape(c_n)}"),
+        ("Borehole No.", f": {sample_bh_label}", "Corrected standard Penetration Number (N)", f"= {escape(c_n)}"),
+        ("Depth from GL", f": {c_df:.1f} m", "Considered Cohesion (C)", f"= {escape(c_c)} t/m²"),
+        ("", "", "Considered Angle of internal friction (Ø)", f"= {escape(c_phi)} Deg"),
     ]
     t_calc_meta = Table([[
         Paragraph(f"<b>{k1}</b>", styles["TableCellBoldLeft"]),

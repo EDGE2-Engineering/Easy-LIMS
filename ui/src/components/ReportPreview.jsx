@@ -28,6 +28,47 @@ import { calculateHydrometerAnalysis } from '@/utils/grainSizeCalculation';
 const COMPANY_NAME = 'EDGE2 Engineering Solutions India Pvt. Ltd.';
 const LOGO_SRC = `${import.meta.env.BASE_URL}edge2-logo.png`;
 
+const CLAUSE_MAIN_STYLE = {
+  fontFamily: '"Times New Roman", Times, serif',
+  fontSize: '14pt',
+  fontWeight: 'bold',
+  color: '#29299b',
+};
+
+const CLAUSE_SUB_STYLE = {
+  fontFamily: '"Times New Roman", Times, serif',
+  fontSize: '12pt',
+  fontWeight: 'bold',
+  color: '#29299b',
+};
+
+const CLAUSE_SUB_SUB_STYLE = {
+  fontFamily: '"Times New Roman", Times, serif',
+  fontSize: '12pt',
+  fontWeight: 'bold',
+  fontStyle: 'italic',
+  color: '#29299b',
+};
+
+const formatReportDate = (dateStr, fallback = '-') => {
+  if (!dateStr) return fallback;
+  const raw = String(dateStr).trim();
+  if (!raw) return fallback;
+  // Already dd-mm-yyyy
+  const dmyMatch = raw.match(/^(\d{2})-(\d{2})-(\d{4})$/);
+  if (dmyMatch) return raw;
+  // YYYY-MM-DD (avoid timezone shifts)
+  const ymdMatch = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (ymdMatch) return `${ymdMatch[3]}-${ymdMatch[2]}-${ymdMatch[1]}`;
+  try {
+    const d = new Date(raw);
+    if (isNaN(d.getTime())) return raw;
+    return format(d, 'dd-MM-yyyy');
+  } catch (e) {
+    return raw;
+  }
+};
+
 const ReportWatermark = () => (
   <div
     className="absolute inset-0 flex items-center justify-center pointer-events-none"
@@ -55,7 +96,7 @@ const ReportFullHeader = ({ reportId, reportDate }) => (
       </p>
       <p className="text-gray-500 mt-1 text-xs">
         Date:{' '}
-        {safeFormatDate(reportDate, 'dd MMM yyyy', format(new Date(), 'dd MMM yyyy'))}
+        {formatReportDate(reportDate, format(new Date(), 'dd-MM-yyyy'))}
       </p>
     </div>
     <div className="w-[70%] min-w-0 shrink flex items-center gap-2 text-right">
@@ -201,16 +242,7 @@ const ContentPageHeader = () => (
 );
 
 const ProjectDetailsBlock = ({ data }) => {
-  const safeFormatDate = (dateStr) => {
-    if (!dateStr) return '-';
-    try {
-      const d = new Date(dateStr);
-      if (isNaN(d.getTime())) return dateStr;
-      return format(d, 'dd-MM-yy');
-    } catch (e) {
-      return dateStr;
-    }
-  };
+  const safeFormatDate = (dateStr) => formatReportDate(dateStr, '-');
 
   const getBoreholeMaxDepth = (bh, idx) => {
     const enteredDepth = data.maxDepths?.[idx];
@@ -251,7 +283,7 @@ const ProjectDetailsBlock = ({ data }) => {
     <div className="relative pb-24 text-left">
       {/* 1.0 INTRODUCTION */}
       <div className="mb-6">
-        <h3 className="text-sm font-bold text-blue-800 uppercase tracking-wide mb-2">
+        <h3 className="uppercase tracking-wide mb-2" style={CLAUSE_MAIN_STYLE}>
           1.0 INTRODUCTION
         </h3>
         <p className="text-xs text-gray-800 leading-relaxed text-justify">
@@ -279,13 +311,15 @@ const ProjectDetailsBlock = ({ data }) => {
 
       {/* 2.0 SITE DETAILS */}
       <div className="mb-6">
-        <h3 className="text-sm font-bold text-blue-800 uppercase tracking-wide mb-2">
+        <h3 className="uppercase tracking-wide mb-2" style={CLAUSE_MAIN_STYLE}>
           2.0 SITE DETAILS
         </h3>
         <p className="text-xs text-gray-800 leading-relaxed mb-3">
           The site information observed during the investigation are summarized below for reference.
         </p>
-        <h4 className="text-xs font-bold text-blue-800 mb-2">2.1 Details of Boreholes:</h4>
+        <h4 className="mb-2" style={CLAUSE_SUB_STYLE}>
+          2.1 Details of Boreholes:
+        </h4>
 
         <table className="w-full text-[10px] border-collapse border border-gray-400 text-center">
           <thead>
@@ -312,7 +346,7 @@ const ProjectDetailsBlock = ({ data }) => {
                 className="border border-gray-400 px-1 py-1.5 font-bold text-gray-900 align-middle w-[12%]"
                 rowSpan="2"
               >
-                *Ground R.L (m)
+                *Borehole R.L (m)
               </th>
               <th
                 className="border border-gray-400 px-1 py-1.5 font-bold text-gray-900 align-middle w-[15%]"
@@ -382,10 +416,10 @@ const ProjectDetailsBlock = ({ data }) => {
                     : data.longitude || '-'}
                 </td>
                 <td className="border border-gray-400 px-1 py-1 text-gray-800">
-                  {safeFormatDate(data.surveyDate)}
+                  {safeFormatDate(data.startDates?.[idx] || data.surveyDate)}
                 </td>
                 <td className="border border-gray-400 px-1 py-1 text-gray-800">
-                  {safeFormatDate(data.surveyDate)}
+                  {safeFormatDate(data.completionDates?.[idx] || data.surveyDate)}
                 </td>
               </tr>
             ))}
@@ -394,14 +428,14 @@ const ProjectDetailsBlock = ({ data }) => {
         <p className="text-[9px] text-gray-500 mt-1 italic">
           *
           {data.rlValuesNote
-            ? `Ground R.L. values — ${data.rlValuesNote}`
-            : 'Ground R.L values are assumed as 100.000m'}
+            ? `Borehole R.L. values — ${data.rlValuesNote}`
+            : 'Borehole R.L values are assumed as 100.000m'}
         </p>
       </div>
 
       {/* 3.0 SCOPE OF PRESENT WORK */}
       <div className="mb-6">
-        <h3 className="text-sm font-bold text-blue-800 uppercase tracking-wide mb-2">
+        <h3 className="uppercase tracking-wide mb-2" style={CLAUSE_MAIN_STYLE}>
           3.0 SCOPE OF PRESENT WORK
         </h3>
         <p className="text-xs text-gray-800 leading-relaxed mb-2">
@@ -455,13 +489,13 @@ const GeotechnicalExplorationBlock = ({ data }) => {
   );
   return (
     <div className="mb-6">
-      <h3 className="text-sm font-bold text-blue-800 uppercase tracking-wide mb-2">
+      <h3 className="uppercase tracking-wide mb-2" style={CLAUSE_MAIN_STYLE}>
         4.0 GEOTECHNICAL EXPLORATION
       </h3>
 
-      <h3 className="text-sm font-bold text-blue-800 uppercase tracking-wide mb-2">
+      <h4 className="mb-2" style={CLAUSE_SUB_STYLE}>
         4.1 Field Investigation
-      </h3>
+      </h4>
       <p className="text-xs text-gray-800 leading-relaxed mb-2">
         Geotechnical investigation was conducted to obtain subsurface stratification in the “The
         Construction Residential Building (G+3) at Site No.201, Residential Layout, “Northern
@@ -510,9 +544,9 @@ const GeotechnicalExplorationBlock = ({ data }) => {
         length of cores retrieved.
       </p>
 
-      <h3 className="text-sm font-bold text-blue-800 uppercase tracking-wide mb-2">
+      <h4 className="mb-2" style={CLAUSE_SUB_STYLE}>
         4.2 Laboratory Investigation
-      </h3>
+      </h4>
       <p className="text-xs text-gray-800 leading-relaxed mb-2">
         Collected soil/rock samples were transported to laboratory for further testing.
       </p>
@@ -1049,6 +1083,9 @@ const BoreholeLogTableBlock = ({ block }) => {
     maxDepth,
     latitude,
     longitude,
+    startDate,
+    completionDate,
+    gwt,
     surveyDate,
     projectName,
     location,
@@ -1083,16 +1120,7 @@ const BoreholeLogTableBlock = ({ block }) => {
 
   const bhLabel = `BH-${String(boreholeNumber).padStart(2, '0')}`;
 
-  const safeDate = (dateStr) => {
-    if (!dateStr) return 'NA';
-    try {
-      const d = new Date(dateStr);
-      if (isNaN(d.getTime())) return dateStr;
-      return format(d, 'dd-MM-yyyy');
-    } catch {
-      return dateStr;
-    }
-  };
+  const safeDate = (dateStr) => formatReportDate(dateStr, 'NA');
 
   return (
     <div className="text-[9px] leading-tight">
@@ -1120,16 +1148,16 @@ const BoreholeLogTableBlock = ({ block }) => {
             <td className="border border-gray-400 px-1 py-0.5 font-bold">Type of Structure:</td>
             <td className="border border-gray-400 px-1 py-0.5">{projectName || 'NA'}</td>
             <td className="border border-gray-400 px-1 py-0.5 font-bold">Start Date:</td>
-            <td className="border border-gray-400 px-1 py-0.5">{safeDate(surveyDate)}</td>
+            <td className="border border-gray-400 px-1 py-0.5">{safeDate(startDate || surveyDate)}</td>
           </tr>
           <tr>
             <td className="border border-gray-400 px-1 py-0.5 font-bold">Termination Depth (m):</td>
             <td className="border border-gray-400 px-1 py-0.5">{computedMaxDepth}</td>
             <td className="border border-gray-400 px-1 py-0.5 font-bold">Completion Date:</td>
-            <td className="border border-gray-400 px-1 py-0.5">{safeDate(surveyDate)}</td>
+            <td className="border border-gray-400 px-1 py-0.5">{safeDate(completionDate || surveyDate)}</td>
           </tr>
           <tr>
-            <td className="border border-gray-400 px-1 py-0.5 font-bold">Ground R.L (m):</td>
+            <td className="border border-gray-400 px-1 py-0.5 font-bold">Borehole R.L (m):</td>
             <td className="border border-gray-400 px-1 py-0.5">
               {boreholeRL ? Number(boreholeRL).toFixed(3) : '100.000'}
             </td>
@@ -1138,7 +1166,7 @@ const BoreholeLogTableBlock = ({ block }) => {
           </tr>
           <tr>
             <td className="border border-gray-400 px-1 py-0.5 font-bold">G.W.T (m):</td>
-            <td className="border border-gray-400 px-1 py-0.5">Not Encountered</td>
+            <td className="border border-gray-400 px-1 py-0.5">{gwt || '-'}</td>
             <td className="border border-gray-400 px-1 py-0.5 font-bold">Longitude (°):</td>
             <td className="border border-gray-400 px-1 py-0.5">{longitude || 'NA'}</td>
           </tr>
@@ -1279,7 +1307,7 @@ const BoreholeLogTableBlock = ({ block }) => {
             <td className="border border-gray-400 px-1 py-0.5">SPT – Standard Penetration Test</td>
             <td className="border border-gray-400 px-1 py-0.5">CR – Core Recovery</td>
             <td className="border border-gray-400 px-1 py-0.5">
-              Ground R.L – Ground Reduced Level
+              Borehole R.L – Borehole Reduced Level
             </td>
             <td className="border border-gray-400 px-1 py-0.5">WS – Washed Sample</td>
           </tr>
@@ -1910,16 +1938,7 @@ const TocBlock = ({ title, sections }) => (
 );
 
 const CoverPageBlock = ({ data }) => {
-  const safeFormatDate = (dateStr) => {
-    if (!dateStr) return format(new Date(), 'dd MMM yyyy');
-    try {
-      const d = new Date(dateStr);
-      if (isNaN(d.getTime())) return dateStr;
-      return format(d, 'dd MMM yyyy');
-    } catch (e) {
-      return dateStr;
-    }
-  };
+  const safeFormatDate = (dateStr) => formatReportDate(dateStr, format(new Date(), 'dd-MM-yyyy'));
 
   return (
     <div className="flex flex-col justify-between h-full w-full py-0 text-center">

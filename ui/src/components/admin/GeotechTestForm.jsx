@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { AppDatePicker } from '@/components/ui/AppDatePicker';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import {
@@ -436,6 +437,9 @@ export default function GeotechTestForm({
     maxDepths: initialMaxDepths,
     latitudes: value?.latitudes || [],
     longitudes: value?.longitudes || [],
+    startDates: value?.startDates || [],
+    completionDates: value?.completionDates || [],
+    gwtValues: value?.gwtValues || [],
     locations: value?.locations || [],
     structureTypes: value?.structureTypes || [],
     boreholeRLs:
@@ -689,6 +693,33 @@ export default function GeotechTestForm({
     setFormData({ ...formData, longitudes: newLongitudes });
   };
 
+  const handleStartDateChange = (boreholeIndex, val) => {
+    const newStartDates = [...(formData.startDates || [])];
+    while (newStartDates.length < boreholeIndex) {
+      newStartDates.push('');
+    }
+    newStartDates[boreholeIndex] = val;
+    setFormData({ ...formData, startDates: newStartDates });
+  };
+
+  const handleCompletionDateChange = (boreholeIndex, val) => {
+    const newCompletionDates = [...(formData.completionDates || [])];
+    while (newCompletionDates.length < boreholeIndex) {
+      newCompletionDates.push('');
+    }
+    newCompletionDates[boreholeIndex] = val;
+    setFormData({ ...formData, completionDates: newCompletionDates });
+  };
+
+  const handleGwtChange = (boreholeIndex, val) => {
+    const newGwtValues = [...(formData.gwtValues || [])];
+    while (newGwtValues.length < boreholeIndex) {
+      newGwtValues.push('');
+    }
+    newGwtValues[boreholeIndex] = val;
+    setFormData({ ...formData, gwtValues: newGwtValues });
+  };
+
   const handleLocationChange = (boreholeIndex, val) => {
     const newLocations = [...(formData.locations || [])];
     while (newLocations.length < boreholeIndex) {
@@ -752,6 +783,24 @@ export default function GeotechTestForm({
     }
     nextBoreholeRLs.push('');
 
+    const nextStartDates = [...(formData.startDates || [])];
+    while (nextStartDates.length < formData.boreholeLogs.length) {
+      nextStartDates.push('');
+    }
+    nextStartDates.push('');
+
+    const nextCompletionDates = [...(formData.completionDates || [])];
+    while (nextCompletionDates.length < formData.boreholeLogs.length) {
+      nextCompletionDates.push('');
+    }
+    nextCompletionDates.push('');
+
+    const nextGwtValues = [...(formData.gwtValues || [])];
+    while (nextGwtValues.length < formData.boreholeLogs.length) {
+      nextGwtValues.push('');
+    }
+    nextGwtValues.push('');
+
     setFormData({
       ...formData,
       boreholeLogs: [
@@ -777,6 +826,9 @@ export default function GeotechTestForm({
       maxDepths: [...(formData.maxDepths || []), ''],
       latitudes: [...(formData.latitudes || []), ''],
       longitudes: [...(formData.longitudes || []), ''],
+      startDates: nextStartDates,
+      completionDates: nextCompletionDates,
+      gwtValues: nextGwtValues,
       locations: nextLocations,
       structureTypes: nextStructureTypes,
       boreholeRLs: nextBoreholeRLs,
@@ -847,6 +899,12 @@ export default function GeotechTestForm({
     newLatitudes.splice(index, 1);
     const newLongitudes = [...(formData.longitudes || [])];
     newLongitudes.splice(index, 1);
+    const newStartDates = [...(formData.startDates || [])];
+    newStartDates.splice(index, 1);
+    const newCompletionDates = [...(formData.completionDates || [])];
+    newCompletionDates.splice(index, 1);
+    const newGwtValues = [...(formData.gwtValues || [])];
+    newGwtValues.splice(index, 1);
     const newLocations = [...(formData.locations || [])];
     newLocations.splice(index, 1);
     const newStructureTypes = [...(formData.structureTypes || [])];
@@ -865,6 +923,9 @@ export default function GeotechTestForm({
       maxDepths: newMaxDepths,
       latitudes: newLatitudes,
       longitudes: newLongitudes,
+      startDates: newStartDates,
+      completionDates: newCompletionDates,
+      gwtValues: newGwtValues,
       locations: newLocations,
       structureTypes: newStructureTypes,
       boreholeRLs: newBoreholeRLs,
@@ -1876,7 +1937,7 @@ export default function GeotechTestForm({
                         </div>
                         {showGroundRL && (
                           <div className="flex flex-col gap-1">
-                            <Label className="text-left text-xs">Ground R.L. (m)</Label>
+                            <Label className="text-left text-xs">Borehole R.L. (m)</Label>
                             <Input
                               type="number"
                               step="0.001"
@@ -1894,6 +1955,42 @@ export default function GeotechTestForm({
                           </div>
                         )}
                       </div>
+                      {!isRock && (
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          <div className="flex flex-col gap-1">
+                            <Label className="text-left text-xs">Start Date</Label>
+                            <AppDatePicker
+                              className="h-8 text-xs w-full"
+                              placeholder="Select start date"
+                              value={formData.startDates?.[boreholeIndex] ?? ''}
+                              onChange={(e) =>
+                                handleStartDateChange(boreholeIndex, e.target.value)
+                              }
+                            />
+                          </div>
+                          <div className="flex flex-col gap-1">
+                            <Label className="text-left text-xs">Completion Date</Label>
+                            <AppDatePicker
+                              className="h-8 text-xs w-full"
+                              placeholder="Select completion date"
+                              value={formData.completionDates?.[boreholeIndex] ?? ''}
+                              onChange={(e) =>
+                                handleCompletionDateChange(boreholeIndex, e.target.value)
+                              }
+                            />
+                          </div>
+                          <div className="flex flex-col gap-1">
+                            <Label className="text-left text-xs">G.W.T (m)</Label>
+                            <Input
+                              type="text"
+                              className="h-8 text-xs w-full"
+                              placeholder="e.g. 2.5 or Not Encountered"
+                              value={formData.gwtValues?.[boreholeIndex] ?? ''}
+                              onChange={(e) => handleGwtChange(boreholeIndex, e.target.value)}
+                            />
+                          </div>
+                        </div>
+                      )}
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div className="flex flex-col gap-1">
                           <div className="flex items-center gap-2 min-h-[16px]">

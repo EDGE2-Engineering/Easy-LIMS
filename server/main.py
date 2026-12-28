@@ -102,6 +102,11 @@ async def init_db_pool():
             timeout=15.0
         )
         logger.info(f"Database connection pool established (min_size={min_size}, max_size={max_size}).")
+        try:
+            async with db_pool.acquire() as conn:
+                await conn.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS site_layout_image TEXT")
+        except Exception as schema_err:
+            logger.warning(f"Could not auto-ensure jobs.site_layout_image column: {schema_err}")
     return db_pool
 
 @app.middleware("http")
@@ -799,6 +804,7 @@ class JobCreate(BaseModel):
     job_code: Optional[str] = None
     project_address: Optional[str] = None
     is_nabl_project: Optional[bool] = False
+    site_layout_image: Optional[str] = None
     status: Optional[str] = "NEW"
     work_order_id: Optional[str] = None
     test_types: Optional[Any] = None
@@ -809,6 +815,7 @@ class JobUpdate(BaseModel):
     job_code: Optional[str] = None
     project_address: Optional[str] = None
     is_nabl_project: Optional[bool] = None
+    site_layout_image: Optional[str] = None
     status: Optional[str] = None
     work_order_id: Optional[str] = None
     test_types: Optional[Any] = None
@@ -929,6 +936,7 @@ async def list_jobs(
             data_query = f"""
                 SELECT 
                     j.*,
+                    (j.site_layout_image IS NOT NULL AND BTRIM(j.site_layout_image) <> '') AS has_site_layout,
                     c.client_name AS client_name,
                     u1.full_name AS created_by_name,
                     u2.full_name AS updated_by_name,
@@ -959,7 +967,13 @@ async def list_jobs(
                 {limit_clause}
             """
             rows = await fetch_with_coerced_params(conn, data_query, query_params)
-            jobs = [dict(r) for r in rows]
+            jobs = []
+            for r in rows:
+                item = dict(r)
+                # Keep job list responses lightweight; full base64 image is fetched via GET /api/jobs/{id}
+                if id is None:
+                    item.pop("site_layout_image", None)
+                jobs.append(item)
 
             return {
                 "data": jobs,
@@ -1049,9 +1063,10 @@ async def create_job(job: JobCreate):
         raise HTTPException(status_code=500, detail="Database not connected")
 
     test_types_str = format_content(job.test_types) if job.test_types is not None else None
+    site_layout_val = job.site_layout_image.strip() if isinstance(job.site_layout_image, str) and job.site_layout_image.strip() else None
     query = """
-        INSERT INTO jobs (job_code, project_name, project_address, is_nabl_project, status, test_types, work_order_id, client_id, created_by, updated_by, created_at, updated_at)
-        VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, NOW(), NOW())
+        INSERT INTO jobs (job_code, project_name, project_address, is_nabl_project, site_layout_image, status, test_types, work_order_id, client_id, created_by, updated_by, created_at, updated_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, NOW(), NOW())
         RETURNING *
     """
     params = [
@@ -1059,6 +1074,7 @@ async def create_job(job: JobCreate):
         job.project_name,
         job.project_address,
         bool(job.is_nabl_project),
+        site_layout_val,
         job.status or "NEW",
         test_types_str,
         job.work_order_id,
@@ -1098,6 +1114,12 @@ async def update_job(job_id: int, payload: JobUpdate):
     if payload.is_nabl_project is not None:
         params.append(bool(payload.is_nabl_project))
         update_fields.append(f"is_nabl_project = ${len(params)}")
+
+    if "site_layout_image" in payload.model_fields_set:
+        raw_layout = payload.site_layout_image
+        layout_val = raw_layout.strip() if isinstance(raw_layout, str) and raw_layout.strip() else None
+        params.append(layout_val)
+        update_fields.append(f"site_layout_image = ${len(params)}")
 
     if payload.status is not None:
         params.append(payload.status)
@@ -5348,10 +5370,11 @@ async def delete_report(report_id: int):
 # ============================================================================
 try:
     from report_generator import ROLE_DESIGNATIONS, generate_report_pdf
-except ImportError:
+except ImportError as primary_exc:
     try:
         from server.report_generator import ROLE_DESIGNATIONS, generate_report_pdf
-    except ImportError:
+    except ImportError as fallback_exc:
+        print(f"[WARNING] Failed to import report_generator: {primary_exc} (fallback: {fallback_exc})")
         ROLE_DESIGNATIONS = {}
         generate_report_pdf = None
 
@@ -5410,6 +5433,28 @@ async def resolve_report_signatories(conn, job_id, verifier_fallback=None):
     return prepared_by, verified_by
 
 
+async def resolve_job_site_layout(conn, job_id):
+    if job_id is None:
+        return None
+    try:
+        parsed_job_id = int(job_id)
+    except (TypeError, ValueError):
+        return None
+    try:
+        rows = await fetch_with_coerced_params(
+            conn,
+            "SELECT site_layout_image FROM jobs WHERE id = $1",
+            [parsed_job_id],
+        )
+        if rows:
+            val = rows[0].get("site_layout_image")
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    except Exception as e:
+        logger.warning(f"Could not fetch site_layout_image for job {parsed_job_id}: {e}")
+    return None
+
+
 @app.post("/api/reports/generate", tags=["Test Reports"], summary="Generate PDF report from complete inputs")
 @app.post("/api/reports/generate-pdf", tags=["Test Reports"], summary="Generate PDF report alias")
 async def generate_report_endpoint(request: Request, payload: Dict[str, Any] = Body(...)):
@@ -5428,14 +5473,18 @@ async def generate_report_endpoint(request: Request, payload: Dict[str, Any] = B
             data = payload
         data = dict(data)
 
+        job_id = data.get("jobId") or data.get("job_id")
         async with db_pool.acquire() as conn:
             prepared_by, verified_by = await resolve_report_signatories(
                 conn,
-                data.get("jobId") or data.get("job_id"),
+                job_id,
                 getattr(request.state, "current_user", None),
             )
+            db_site_layout = await resolve_job_site_layout(conn, job_id)
         data["reportPreparedBy"] = prepared_by
         data["reportVerifiedBy"] = verified_by
+        if db_site_layout:
+            data["siteLayoutImage"] = db_site_layout
         pdf_bytes = generate_report_pdf(data)
 
         raw_num = data.get("reportId") or data.get("report_number") or data.get("siteId") or "Report"
@@ -5477,13 +5526,17 @@ async def get_report_pdf_endpoint(report_id: int, request: Request):
         if "reportId" not in content and report.get("report_number"):
             content["reportId"] = report["report_number"]
 
+        job_id = content.get("jobId") or content.get("job_id")
         prepared_by, verified_by = await resolve_report_signatories(
             conn,
-            content.get("jobId") or content.get("job_id"),
+            job_id,
             getattr(request.state, "current_user", None),
         )
+        db_site_layout = await resolve_job_site_layout(conn, job_id)
         content["reportPreparedBy"] = prepared_by
         content["reportVerifiedBy"] = verified_by
+        if db_site_layout:
+            content["siteLayoutImage"] = db_site_layout
         pdf_bytes = generate_report_pdf(content)
         raw_num = report.get("report_number") or f"report_{report_id}"
         safe_num = re.sub(r"[^\w\-.]", "_", str(raw_num))
@@ -5520,13 +5573,17 @@ async def get_document_pdf_endpoint(doc_id: int, request: Request):
         if "reportId" not in content and doc.get("quote_number"):
             content["reportId"] = doc["quote_number"]
 
+        job_id = doc.get("job_id") or content.get("jobId") or content.get("job_id")
         prepared_by, verified_by = await resolve_report_signatories(
             conn,
-            doc.get("job_id") or content.get("jobId") or content.get("job_id"),
+            job_id,
             getattr(request.state, "current_user", None),
         )
+        db_site_layout = await resolve_job_site_layout(conn, job_id)
         content["reportPreparedBy"] = prepared_by
         content["reportVerifiedBy"] = verified_by
+        if db_site_layout:
+            content["siteLayoutImage"] = db_site_layout
         pdf_bytes = generate_report_pdf(content)
         raw_num = doc.get("quote_number") or f"doc_{doc_id}"
         safe_num = re.sub(r"[^\w\-.]", "_", str(raw_num))

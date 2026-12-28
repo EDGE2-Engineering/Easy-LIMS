@@ -23,6 +23,8 @@ import {
   X,
   Download,
   ClipboardList,
+  Image as ImageIcon,
+  Upload,
 } from 'lucide-react';
 import { Tooltip, TooltipContent, TooltipTrigger, TooltipProvider } from '@/components/ui/tooltip';
 import { apiClient } from '@/lib/apiClient';
@@ -65,6 +67,7 @@ import MaterialInwardManager from './MaterialInwardManager';
 import { themedReactSelectStyles } from '@/lib/reactSelectStyles';
 import ReactSelect from 'react-select';
 import ReportPreview from '@/components/ReportPreview';
+import SiteLayoutUploadModal from './SiteLayoutUploadModal';
 import Rupee from '@/components/Rupee';
 import { format } from 'date-fns';
 
@@ -101,6 +104,7 @@ const JobsManager = ({ id }) => {
   const [reportPreviewData, setReportPreviewData] = useState(null);
   const [reportPdfUrl, setReportPdfUrl] = useState(null);
   const [isSavingReport, setIsSavingReport] = useState(false);
+  const [siteLayoutModalJob, setSiteLayoutModalJob] = useState(null);
   const [isStatusTransitioning, setIsStatusTransitioning] = useState(false);
   const generateReportActionRef = useRef(null);
   // Increment to force child components (e.g. inline TestingManager) to remount and re-fetch
@@ -811,6 +815,9 @@ const JobsManager = ({ id }) => {
         maxDepths: [],
         latitudes: [],
         longitudes: [],
+        startDates: [],
+        completionDates: [],
+        gwtValues: [],
         locations: [],
         structureTypes: [],
         labTestResults: [
@@ -937,6 +944,7 @@ const JobsManager = ({ id }) => {
         ],
         recommendationTypes: existingContent.recommendationTypes || { rock: false, soil: true },
         materialType: geotechMaterialType || existingContent.materialType || '',
+        siteLayoutImage: editingRecord.site_layout_image || existingContent.siteLayoutImage || null,
         sitePhotos: existingContent.sitePhotos || [],
         // Always use fresh geotech data from job_tests
         ...(geotechData
@@ -951,6 +959,15 @@ const JobsManager = ({ id }) => {
               longitudes: geotechData.longitudes?.length
                 ? geotechData.longitudes
                 : existingContent.longitudes || [],
+              startDates: geotechData.startDates?.length
+                ? geotechData.startDates
+                : existingContent.startDates || [],
+              completionDates: geotechData.completionDates?.length
+                ? geotechData.completionDates
+                : existingContent.completionDates || [],
+              gwtValues: geotechData.gwtValues?.length
+                ? geotechData.gwtValues
+                : existingContent.gwtValues || [],
               locations: geotechData.locations?.length
                 ? geotechData.locations
                 : existingContent.locations || [],
@@ -1232,6 +1249,24 @@ const JobsManager = ({ id }) => {
     }
   };
 
+  const handleSiteLayoutSaved = (savedBase64) => {
+    const targetJobId = siteLayoutModalJob?.id;
+    if (!targetJobId) return;
+    const hasLayout = Boolean(savedBase64);
+    setEditingRecord((prev) =>
+      prev && String(prev.id) === String(targetJobId)
+        ? { ...prev, site_layout_image: savedBase64, has_site_layout: hasLayout }
+        : prev
+    );
+    setRecords((prev) =>
+      prev.map((row) =>
+        String(row.id) === String(targetJobId)
+          ? { ...row, has_site_layout: hasLayout }
+          : row
+      )
+    );
+  };
+
   const handleDeleteClick = (job) => {
     setDeleteConfirmation({
       isOpen: true,
@@ -1479,20 +1514,41 @@ const JobsManager = ({ id }) => {
               </p>
             </div>
           </div>
-          {!isAddingNew && canModify && isAdmin() && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                setShowingAuditLogs(true);
-                fetchAuditLogs(editingRecord.id);
-              }}
-              className="text-[10px] font-bold text-blue-500 hover:text-blue-600 hover:bg-blue-50 uppercase tracking-widest flex items-center gap-2 transition-all rounded-lg px-3"
-            >
-              <FileText className="w-3.5 h-3.5" />
-              Audit Logs
-            </Button>
-          )}
+          <div className="flex items-center gap-2">
+            {!isAddingNew && editingRecord?.id && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setSiteLayoutModalJob(editingRecord)}
+                className={cn(
+                  'text-xs font-semibold flex items-center gap-1.5 rounded-lg px-3',
+                  editingRecord.site_layout_image || editingRecord.has_site_layout
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                    : 'border-primary/30 text-primary hover:bg-primary/5'
+                )}
+              >
+                <Upload className="w-3.5 h-3.5" />
+                Upload Site Layout
+                {(editingRecord.site_layout_image || editingRecord.has_site_layout) && (
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                )}
+              </Button>
+            )}
+            {!isAddingNew && canModify && isAdmin() && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setShowingAuditLogs(true);
+                  fetchAuditLogs(editingRecord.id);
+                }}
+                className="text-[10px] font-bold text-blue-500 hover:text-blue-600 hover:bg-blue-50 uppercase tracking-widest flex items-center gap-2 transition-all rounded-lg px-3"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                Audit Logs
+              </Button>
+            )}
+          </div>
         </div>
 
         {!isAddingNew && (
@@ -1891,6 +1947,45 @@ const JobsManager = ({ id }) => {
                     NABL Project
                   </Label>
                 </div>
+                {!isAddingNew && editingRecord?.id && (
+                  <div className="md:col-span-2 lg:col-span-3 pt-2 border-t border-gray-100 dark:border-border flex flex-wrap items-center justify-between gap-4">
+                    <div className="flex items-center gap-3">
+                      {editingRecord.site_layout_image ? (
+                        <img
+                          src={editingRecord.site_layout_image}
+                          alt="Site Layout Preview"
+                          onClick={() => setSiteLayoutModalJob(editingRecord)}
+                          className="w-12 h-16 object-contain rounded-md border border-gray-200 bg-white p-0.5 cursor-pointer hover:ring-2 hover:ring-primary/40 transition-all"
+                          title="Click to preview, scale, rotate, or replace"
+                        />
+                      ) : (
+                        <div className="w-12 h-16 rounded-md border border-dashed border-gray-300 bg-gray-50 flex items-center justify-center text-gray-400">
+                          <ImageIcon className="w-5 h-5" />
+                        </div>
+                      )}
+                      <div>
+                        <p className="text-sm font-bold text-gray-700 dark:text-gray-200">
+                          Site Layout Image (Annexure-I)
+                        </p>
+                        <p className="text-xs text-gray-500 dark:text-muted-foreground">
+                          {editingRecord.site_layout_image
+                            ? 'Uploaded — will appear horizontally & vertically centered in the PDF report.'
+                            : 'No site layout uploaded yet. Upload an image to include it in the report.'}
+                        </p>
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setSiteLayoutModalJob(editingRecord)}
+                      className="h-9 px-3.5 text-xs font-semibold rounded-lg"
+                    >
+                      <Upload className="w-3.5 h-3.5 mr-1.5" />
+                      Upload Site Layout
+                    </Button>
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -2198,6 +2293,13 @@ const JobsManager = ({ id }) => {
             isSaving={isSavingReport}
           />
         )}
+
+        <SiteLayoutUploadModal
+          open={Boolean(siteLayoutModalJob)}
+          onOpenChange={(open) => !open && setSiteLayoutModalJob(null)}
+          job={siteLayoutModalJob}
+          onSaved={handleSiteLayoutSaved}
+        />
       </div>
     );
   }
@@ -2677,6 +2779,35 @@ const JobsManager = ({ id }) => {
                         <Tooltip>
                           <TooltipTrigger asChild>
                             <Button
+                              variant="outline"
+                              size="sm"
+                              className={cn(
+                                'h-7 px-2 text-[11px] font-medium whitespace-nowrap',
+                                r.has_site_layout
+                                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                  : 'border-gray-200 text-gray-700 hover:bg-gray-100'
+                              )}
+                              onClick={() => setSiteLayoutModalJob(r)}
+                            >
+                              <Upload className="w-3 h-3 mr-1" />
+                              Upload Site Layout
+                              {r.has_site_layout && (
+                                <CheckCircle2 className="w-3 h-3 ml-1 text-emerald-600" />
+                              )}
+                            </Button>
+                          </TooltipTrigger>
+                          <TooltipContent className="bg-gray-900 text-white border-gray-800">
+                            <p className="text-xs">
+                              {r.has_site_layout
+                                ? 'Site layout uploaded — click to preview, scale, rotate, or replace'
+                                : 'Upload, scale & rotate site layout image for report'}
+                            </p>
+                          </TooltipContent>
+                        </Tooltip>
+
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Button
                               variant="ghost"
                               size="icon"
                               className="h-7 w-7"
@@ -2746,6 +2877,12 @@ const JobsManager = ({ id }) => {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      <SiteLayoutUploadModal
+        open={Boolean(siteLayoutModalJob)}
+        onOpenChange={(open) => !open && setSiteLayoutModalJob(null)}
+        job={siteLayoutModalJob}
+        onSaved={handleSiteLayoutSaved}
+      />
     </div>
   );
 };
