@@ -444,9 +444,9 @@ export const computeSbcSummaryRows = (sbcDetails, boreholeLogs) => {
 
       const recommended =
         entry.computedRecommendedSbc != null
-          ? Math.round(Number(entry.computedRecommendedSbc))
+          ? Math.round(Number(entry.computedRecommendedSbc) / 5) * 5
           : sbc_shear != null && qa_settlement != null
-            ? Math.min(sbc_shear, qa_settlement)
+            ? Math.round(Math.min(sbc_shear, qa_settlement) / 5) * 5
             : null;
 
       // ── Foundation RL ────────────────────────────────────────────────────

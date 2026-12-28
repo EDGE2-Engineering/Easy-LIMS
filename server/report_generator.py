@@ -13,6 +13,7 @@ import os
 import re
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Union
+from xml.sax.saxutils import escape
 
 from PIL import Image as PILImage
 from reportlab.graphics.shapes import Circle, Drawing, Line, Rect, String
@@ -20,7 +21,7 @@ from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import inch, mm
-from reportlab.lib.utils import ImageReader
+from reportlab.lib.utils import ImageReader, simpleSplit
 from reportlab.pdfgen import canvas
 from reportlab.platypus import (
     BaseDocTemplate,
@@ -97,6 +98,29 @@ def get_logo_path() -> Optional[str]:
     return None
 
 
+ROLE_DESIGNATIONS = {
+    "superadmin": "Super Administrator",
+    "admin": "Administrator",
+    "analyst": "Test Engineer",
+    "technician": "Lab Technician",
+    "mro": "Material Receiving Officer",
+    "accounts": "Accounts Officer",
+    "human_resource": "Human Resource Officer",
+}
+
+
+def _signature_person(user: Optional[Dict[str, Any]]) -> Dict[str, str]:
+    if not isinstance(user, dict):
+        return {"full_name": "", "designation": ""}
+
+    role = str(user.get("role") or "")
+    designation = str(user.get("designation") or ROLE_DESIGNATIONS.get(role.lower(), role))
+    return {
+        "full_name": str(user.get("full_name") or ""),
+        "designation": designation,
+    }
+
+
 class MasterReportCanvas(canvas.Canvas):
     """
     Custom canvas matching the Master Copy:
@@ -162,17 +186,34 @@ class MasterReportCanvas(canvas.Canvas):
             self.setLineWidth(0.5)
             self.line(MARGIN, 32, w - MARGIN, 32)
 
-            self.setFont("Helvetica", 7.5)
-            self.setFillColor(colors.HexColor("#475569"))
-            footer_text = f"Geotechnical Investigation for {self.project_name}"
-            if len(footer_text) > 85:
-                footer_text = footer_text[:82] + "..."
-            self.drawString(MARGIN, 22, footer_text)
-
             # Page numbering: Page 3 is Page 1
             doc_page = self._pageNumber - 2
+            page_label = f"Page {doc_page}"
             self.setFont("Helvetica-Bold", 8)
-            self.drawRightString(w - MARGIN, 22, f"Page {doc_page}")
+            self.setFillColor(colors.HexColor("#475569"))
+            self.drawRightString(w - MARGIN, 22, page_label)
+
+            # Wrap footer text cleanly so it never truncates or overlaps page number
+            footer_font = "Helvetica"
+            footer_font_size = 7.5
+            page_label_width = self.stringWidth(page_label, "Helvetica-Bold", 8)
+            max_footer_width = max(100, (w - 2 * MARGIN) - page_label_width - 18)
+            footer_text = f"Geotechnical Investigation for {self.project_name}"
+            footer_lines = simpleSplit(footer_text, footer_font, footer_font_size, max_footer_width)
+            if len(footer_lines) >= 3:
+                footer_font_size = 6.5
+                footer_lines = simpleSplit(footer_text, footer_font, footer_font_size, max_footer_width)
+
+            self.setFont(footer_font, footer_font_size)
+            line_height = (
+                footer_font_size + 1.5
+                if len(footer_lines) <= 3
+                else 20.0 / max(len(footer_lines) - 1, 1)
+            )
+            y_pos = 22 if len(footer_lines) <= 2 else 24
+            for line in footer_lines:
+                self.drawString(MARGIN, y_pos, line)
+                y_pos -= line_height
             self.restoreState()
 
         super().showPage()
@@ -646,6 +687,8 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
     site_photos = form_data.get("sitePhotos") or []
     latitudes = form_data.get("latitudes") or []
     longitudes = form_data.get("longitudes") or []
+    bh_locations = form_data.get("locations") or []
+    bh_structure_types = form_data.get("structureTypes") or []
 
     num_boreholes = max(len(borehole_logs), len(sub_soil_data), len(max_depths), len(sbc_details), 1)
 
@@ -919,41 +962,200 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
             styles["BodyJustified"],
         )
     )
-    story.append(
-        Paragraph(
-            f"<b>Water Level Observation:</b> The depth of ground water table (G.W.T) was checked/ measured in all {num_boreholes} bore holes. "
-            f"<b>{form_data.get('groundWaterTable') or 'Ground water table was not encountered in any of the bore holes during the sampling activity.'}</b>",
-            styles["BodyJustified"],
-        )
-    )
+    raw_gwt = (form_data.get("groundWaterTable") or "").strip()
+    if not raw_gwt or raw_gwt.lower() in ("not encountered", "not found", "nil", "none", "na", "-"):
+        gwt_sentence = "Ground water table was not encountered in any of the boreholes during the sampling activity."
+    else:
+        gwt_sentence = raw_gwt
+
     story.append(Spacer(1, 4))
 
     story.append(Paragraph("4.2 Laboratory Investigation", styles["SubSectionHeading"]))
     story.append(Paragraph("Collected soil/rock samples were transported to laboratory for further testing.<br/>Following laboratory tests were performed on collected samples:", styles["BodyJustified"]))
 
+    def _has_lab_value(val: Any) -> bool:
+        if val is None or isinstance(val, bool):
+            return False
+        if isinstance(val, str):
+            return val.strip().lower() not in ("", "-", "na", "n/a", "null", "none")
+        if isinstance(val, (int, float)):
+            return True
+        if isinstance(val, dict):
+            return any(_has_lab_value(v) for v in val.values())
+        if isinstance(val, list):
+            return any(_has_lab_value(v) for v in val)
+        return False
+
+    flat_lab_entries = [
+        entry
+        for bh_entries in (lab_tests or [])
+        if isinstance(bh_entries, list)
+        for entry in bh_entries
+        if isinstance(entry, dict)
+    ]
+    direct_shear_results = form_data.get("directShearResults") or []
+    chemical_analysis = form_data.get("chemicalAnalysis") or []
+    point_load_strength = form_data.get("pointLoadStrength") or []
+    point_load_strength_lump = form_data.get("pointLoadStrengthLump") or []
+
+    has_wc = any(_has_lab_value(e.get("moistureContent")) for e in flat_lab_entries)
+    has_sg = any(
+        _has_lab_value(e.get("specificGravity")) or _has_lab_value(e.get("specificGravityTrials"))
+        for e in flat_lab_entries
+    )
+    has_gsa = any(
+        _has_lab_value((e.get("grainSizeDistribution") or {}).get("gravel"))
+        or _has_lab_value((e.get("grainSizeDistribution") or {}).get("sand"))
+        or _has_lab_value((e.get("grainSizeDistribution") or {}).get("siltAndClay"))
+        or _has_lab_value(e.get("sieveData"))
+        for e in flat_lab_entries
+    )
+    has_atterberg = any(
+        _has_lab_value((e.get("atterbergLimits") or {}).get("liquidLimit"))
+        or _has_lab_value((e.get("atterbergLimits") or {}).get("plasticLimit"))
+        or _has_lab_value((e.get("atterbergLimits") or {}).get("plasticityIndex"))
+        or _has_lab_value(e.get("atterbergData"))
+        for e in flat_lab_entries
+    )
+    has_shrinkage = any(
+        _has_lab_value(e.get("shrinkageLimit"))
+        or _has_lab_value(e.get("shrinkageRatio"))
+        or _has_lab_value(e.get("shrinkageData"))
+        for e in flat_lab_entries
+    )
+    has_light_comp = any(_has_lab_value(e.get("lightCompaction")) for e in flat_lab_entries)
+    has_heavy_comp = any(_has_lab_value(e.get("heavyCompaction")) for e in flat_lab_entries)
+    has_density = any(
+        _has_lab_value(e.get("bulkDensity")) or _has_lab_value(e.get("dryDensity"))
+        for e in flat_lab_entries
+    )
+    has_direct_shear = any(
+        isinstance(s, dict)
+        and (
+            _has_lab_value(s.get("cValue"))
+            or _has_lab_value(s.get("phiValue"))
+            or _has_lab_value(s.get("stressReadings"))
+        )
+        for bh_ds in direct_shear_results
+        if isinstance(bh_ds, list)
+        for s in bh_ds
+    )
+    has_lab_cbr = any(_has_lab_value(e.get("labCbr")) for e in flat_lab_entries)
+    has_field_cbr = any(_has_lab_value(e.get("fieldCbr")) for e in flat_lab_entries)
+    has_fsi = any(
+        _has_lab_value(e.get("freeSwellIndex")) or _has_lab_value(e.get("freeSwellIndexTrials"))
+        for e in flat_lab_entries
+    )
+    has_chemical = any(
+        isinstance(c, dict)
+        and (
+            _has_lab_value(c.get("phValue"))
+            or _has_lab_value(c.get("sulphates"))
+            or _has_lab_value(c.get("chlorides"))
+        )
+        for c in chemical_analysis
+    )
+    has_point_load = any(
+        _has_lab_value(e.get("pointLoadIndex")) for e in flat_lab_entries
+    ) or any(
+        isinstance(item, dict) and _has_lab_value(item.get("readings"))
+        for group in (point_load_strength, point_load_strength_lump)
+        for bh_pl in group
+        if isinstance(bh_pl, list)
+        for item in bh_pl
+    )
+    has_ucs = any(_has_lab_value(e.get("ucs")) for e in flat_lab_entries)
+
+    soil_tests = []
+    if has_wc:
+        soil_tests.append(("Water Content (WC)", "IS 2720-Part 2-1973"))
+    if has_sg:
+        soil_tests.append(("Specific Gravity (G)", "IS 2720 (Part 3/Sec 1): 1980"))
+    if has_gsa:
+        soil_tests.append(("Grain Size Analysis (GSA)", "IS:2720-Part-4-1985"))
+    if has_atterberg:
+        soil_tests.append(("Atterberg limits:<br/>Liquid Limit &amp; Plastic Limit (LL&amp;PL)", "IS:2720-Part-5-1985"))
+    if has_shrinkage:
+        soil_tests.append(("Shrinkage Limit (SL)", "IS 2720-Part 6-1972"))
+    if has_light_comp:
+        soil_tests.append(("Light Compaction (Standard Proctor)", "IS 2720-Part 7-1980"))
+    if has_heavy_comp:
+        soil_tests.append(("Heavy Compaction (Modified Proctor)", "IS 2720-Part 8-1983"))
+    if has_density:
+        soil_tests.append(("Bulk Density / Dry Density", "IS 2720-Part 29-1975"))
+    if has_direct_shear:
+        soil_tests.append(("Direct Shear Test (C &amp; &phi;)", "IS 2720-Part 13-1986"))
+    if has_lab_cbr:
+        soil_tests.append(("Laboratory CBR", "IS 2720-Part 16-1987"))
+    if has_field_cbr:
+        soil_tests.append(("Field CBR", "IS 2720-Part 31-1990"))
+    if has_fsi:
+        soil_tests.append(("Free Swell Index (FSI)", "IS 2720-Part 40-1977"))
+    if has_chemical:
+        soil_tests.append(("Chemical Analysis (pH, Sulphates, Chlorides)", "IS 2720 (Part 26): 1987 &amp; (Part 27): 1977"))
+
+    rock_tests = []
+    if has_point_load:
+        rock_tests.append(("Point Load Strength Index", "IS 8764: 1998"))
+    if has_ucs:
+        rock_tests.append(("Unconfined Compressive Strength (UCS)", "IS 9143: 1979"))
+
+    if not soil_tests and not rock_tests:
+        soil_tests = [
+            ("Water Content (WC)", "IS 2720-Part 2-1973"),
+            ("Grain Size Analysis (GSA)", "IS:2720-Part-4-1985"),
+            ("Atterberg limits:<br/>Liquid Limit &amp; Plastic Limit (LL&amp;PL)", "IS:2720-Part-5-1985"),
+        ]
+
     lab_is_data = [
         [Paragraph("<b>Sl. No.</b>", styles["TableHeaderCenter"]), Paragraph("<b>Tests</b>", styles["TableHeaderCenter"]), Paragraph("<b>Referenced IS Codes</b>", styles["TableHeaderCenter"])],
-        [Paragraph("<b>Soil</b>", styles["TableCellBoldCenter"]), "", ""],
-        [Paragraph("1", styles["TableCellCenter"]), Paragraph("Water Content (WC)", styles["TableCellCenter"]), Paragraph("IS 2720-Part 2-1973", styles["TableCellCenter"])],
-        [Paragraph("2", styles["TableCellCenter"]), Paragraph("Grain Size Analysis (GSA)", styles["TableCellCenter"]), Paragraph("IS:2720-Part-4-1985", styles["TableCellCenter"])],
-        [Paragraph("3", styles["TableCellCenter"]), Paragraph("Atterberg limits:<br/>Liquid Limit & Plastic Limit (LL&PL)", styles["TableCellCenter"]), Paragraph("IS:2720-Part-5-1985", styles["TableCellCenter"])],
     ]
+    lab_is_style = [
+        ("BACKGROUND", (0, 0), (-1, 0), PEACH_LIGHT),
+        ("BOX", (0, 0), (-1, -1), 0.5, BORDER_BLACK),
+        ("INNERGRID", (0, 0), (-1, -1), 0.5, BORDER_BLACK),
+        ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+    ]
+
+    if soil_tests:
+        soil_hdr_row = len(lab_is_data)
+        lab_is_data.append([Paragraph("<b>Soil</b>", styles["TableCellBoldCenter"]), "", ""])
+        lab_is_style.append(("SPAN", (0, soil_hdr_row), (2, soil_hdr_row)))
+        lab_is_style.append(("BACKGROUND", (0, soil_hdr_row), (-1, soil_hdr_row), GRAY_BG))
+        for idx, (test_label, is_code) in enumerate(soil_tests, start=1):
+            lab_is_data.append([
+                Paragraph(str(idx), styles["TableCellCenter"]),
+                Paragraph(test_label, styles["TableCellCenter"]),
+                Paragraph(is_code, styles["TableCellCenter"]),
+            ])
+
+    if rock_tests:
+        rock_hdr_row = len(lab_is_data)
+        lab_is_data.append([Paragraph("<b>Rock</b>", styles["TableCellBoldCenter"]), "", ""])
+        lab_is_style.append(("SPAN", (0, rock_hdr_row), (2, rock_hdr_row)))
+        lab_is_style.append(("BACKGROUND", (0, rock_hdr_row), (-1, rock_hdr_row), GRAY_BG))
+        for idx, (test_label, is_code) in enumerate(rock_tests, start=1):
+            lab_is_data.append([
+                Paragraph(str(idx), styles["TableCellCenter"]),
+                Paragraph(test_label, styles["TableCellCenter"]),
+                Paragraph(is_code, styles["TableCellCenter"]),
+            ])
+
     t_lab_is = Table(lab_is_data, colWidths=[55, 230, 180])
-    t_lab_is.setStyle(
-        TableStyle([
-            ("SPAN", (0, 1), (2, 1)),
-            ("BACKGROUND", (0, 0), (-1, 0), PEACH_LIGHT),
-            ("BACKGROUND", (0, 1), (-1, 1), GRAY_BG),
-            ("BOX", (0, 0), (-1, -1), 0.5, BORDER_BLACK),
-            ("INNERGRID", (0, 0), (-1, -1), 0.5, BORDER_BLACK),
-            ("ALIGN", (0, 0), (-1, -1), "CENTER"),
-            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ("TOPPADDING", (0, 0), (-1, -1), 4),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-        ])
-    )
+    t_lab_is.setStyle(TableStyle(lab_is_style))
     story.append(t_lab_is)
     story.append(Paragraph("<font size=7 color='#4b5563'><i>*All test results have been compiled and are presented in the Annexure-II of this report.</i></font>", styles["BodyJustified"]))
+    story.append(Spacer(1, 4))
+    story.append(
+        Paragraph(
+            f"<b>Water Level Observation:</b> The depth of ground water table (G.W.T) was checked/ measured in all {num_boreholes} bore holes. "
+            f"<b>{gwt_sentence}</b>",
+            styles["BodyJustified"],
+        )
+    )
     story.append(PageBreak())
 
     # -------------------------------------------------------------
@@ -1097,6 +1299,17 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
     story.append(Paragraph("<b>Foundation Dimensions (L x B): 2.0 m &times; 2.0 m</b>", styles["BodyJustified"]))
     story.append(Spacer(1, 4))
 
+    # Detect allowable settlement (25 mm isolated, 50 mm raft) from SBC entries
+    allow_settlement_mm = 25
+    for bh_item in sbc_details:
+        entries_iter = bh_item if isinstance(bh_item, list) else [bh_item]
+        for entry in entries_iter:
+            if isinstance(entry, dict) and str(entry.get("sbcFootingType") or "").lower() == "raft":
+                allow_settlement_mm = 50
+                break
+        if allow_settlement_mm == 50:
+            break
+
     sbc_headers = [
         Paragraph("<b>S. No</b>", styles["TableHeaderCenter"]),
         Paragraph("<b>Type of Structure/<br/>Location</b>", styles["TableHeaderCenter"]),
@@ -1106,21 +1319,38 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
         Paragraph("<b>Strata Description</b>", styles["TableHeaderCenter"]),
         Paragraph("<b>Considered SPT-N<br/>Value</b>", styles["TableHeaderCenter"]),
         Paragraph("<b>SBC (kN/m&sup2;)<br/>(Shear Criteria)</b>", styles["TableHeaderCenter"]),
-        Paragraph("<b>Allowable Bearing<br/>Capacity (kN/m&sup2;)<br/>for 25 mm settlement</b>", styles["TableHeaderCenter"]),
+        Paragraph(f"<b>Allowable Bearing<br/>Capacity (kN/m&sup2;)<br/>for {allow_settlement_mm} mm settlement</b>", styles["TableHeaderCenter"]),
         Paragraph("<b>Recommended<br/>SBC for Design<br/>(kN/m&sup2;)</b>", styles["TableHeaderCenter"]),
     ]
 
     sbc_rows = [sbc_headers]
     t_sbc_spans = []
 
-    structure_desc = f"{project_name}<br/>{location_short}"
-    struc_cell_done = False
     current_table_row = 1
     s_no_counter = 1
 
     for bh_idx in range(num_boreholes):
         bh_label = f"BH-{str(bh_idx + 1).zfill(2)}"
         bh_log = borehole_logs[bh_idx] if bh_idx < len(borehole_logs) else []
+
+        bh_struct_val = (
+            str(bh_structure_types[bh_idx]).strip()
+            if bh_idx < len(bh_structure_types) and bh_structure_types[bh_idx] not in (None, "")
+            else ""
+        )
+        bh_loc_val = (
+            str(bh_locations[bh_idx]).strip()
+            if bh_idx < len(bh_locations) and bh_locations[bh_idx] not in (None, "")
+            else ""
+        )
+        if bh_struct_val and bh_loc_val:
+            structure_desc = (
+                bh_struct_val
+                if bh_loc_val.lower() == bh_struct_val.lower()
+                else f"{bh_struct_val}<br/>{bh_loc_val}"
+            )
+        else:
+            structure_desc = bh_struct_val or bh_loc_val
 
         bh_sbc_list = []
         if bh_idx < len(sbc_details):
@@ -1201,7 +1431,7 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
 
             if rec_val not in (None, "", "-"):
                 try:
-                    rec_str = str(int(round(float(rec_val))))
+                    rec_str = str(int(math.floor(float(rec_val) / 5.0 + 0.5)) * 5)
                 except (ValueError, TypeError):
                     rec_str = str(rec_val)
             else:
@@ -1233,7 +1463,7 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
 
         s_no_counter += 1
 
-    t_sbc_table = Table(sbc_rows, colWidths=[24, 76, 36, 68, 68, 64, 52, 54, 60, 52], repeatRows=1)
+    t_sbc_table = Table(sbc_rows, colWidths=[25, 74, 42, 57, 57, 54, 49, 48, 57, 60], repeatRows=1)
     base_sbc_style = [
         ("BACKGROUND", (0, 0), (-1, 0), PEACH_LIGHT),
         ("BOX", (0, 0), (-1, -1), 0.5, BORDER_BLACK),
@@ -1241,16 +1471,73 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
         ("TOPPADDING", (0, 0), (-1, -1), 3),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+        ("LEFTPADDING", (0, 0), (-1, -1), 3),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 3),
     ] + t_sbc_spans
     t_sbc_table.setStyle(TableStyle(base_sbc_style))
     story.append(t_sbc_table)
+    story.append(Spacer(1, 6))
+    story.append(Paragraph("<b>Note:</b>", styles["BodyJustified"]))
+    story.append(
+        Paragraph(
+            "1. For the purpose of SBC calculations, foundation dimensions (L x B) of 2.0 m &times; 2.0 m have been considered "
+            "for Isolated (open) foundation. A sample calculation is provided in the Annexure III for reference.",
+            styles["BodyJustified"],
+        )
+    )
+    story.append(
+        Paragraph(
+            "2. For N&gt;50, N value is restricted and it is conservatively taken as 50 for the purposes of design calculations.",
+            styles["BodyJustified"],
+        )
+    )
+    story.append(
+        Paragraph(
+            "3. Beyond the termination depth of each borehole, it is assumed that the same soil strata encountered continue. "
+            "This assumption has been applied to all boreholes for the purpose of this analysis. If any variations are "
+            "encountered beyond the termination depth during excavation, further sampling and analysis is recommended.",
+            styles["BodyJustified"],
+        )
+    )
     story.append(PageBreak())
 
     # -------------------------------------------------------------
     # PAGE 8: 7.0 RECOMMENDATIONS, 8.0 CLOSEOUT, 9.0 REFERENCES
     # -------------------------------------------------------------
     story.append(Paragraph("7.0   RECOMMENDATIONS", styles["SectionHeading"]))
-    rec_text = (
+    material_type = (
+        form_data.get("materialType")
+        or form_data.get("materialCategory")
+        or form_data.get("material_type")
+        or ""
+    ).strip().lower()
+    rec_types = form_data.get("recommendationTypes") or {}
+    is_soil_rec = (
+        material_type == "soil"
+        or (not material_type and bool(rec_types.get("soil")) and not bool(rec_types.get("rock")))
+    )
+
+    soil_rec_text = (
+        "1. For the proposed Structure, based on the geotechnical characteristics of the encountered strata, "
+        "the use of Isolated (Open) Foundation is recommended. The recommended SBC, determined "
+        "through analysis and relevant design standards, are provided in Section 6.0 above for "
+        "reference.<br/>"
+        "2. In case of any loose stratum of soil/boulder, if encountered during execution of work, it is "
+        "recommended to remove and rest the foundation on more massive stratum by suitably "
+        "adjusting the depth of foundations.<br/>"
+        "3. For backfilling purpose, use of any excavated clay soil is not recommended. Instead, it is "
+        "recommended to use good granules murrum/ red soil/ clean coarse-grained sand/ crushed stone "
+        "or gravel/ quarry dust. Backfilling to be done in layers to achieve a minimum degree of "
+        "compaction of 95%.<br/>"
+        "4. Suitable protection measures such as installation of drainage channels or berms, construction "
+        "of temporary cofferdams by driving sheet piles around excavation or foundation areas shall be "
+        "adopted during construction to prevent scouring.<br/>"
+        "5. The above recommendations are based on the field and laboratory tests conducted on the soil "
+        "and our experience in this regard. If the actual subsoil conditions during excavation for the "
+        "foundation differ from the observations reported here, the design experts/consultants should be "
+        "referred for suggestions, further investigations."
+    )
+    default_rec_text = (
         "1. Open / Isolated foundations are feasible for the proposed structure. Depth of foundation shall be taken as "
         "recommended in the safe bearing capacity summary table above.<br/>"
         "2. All loose top soil must be excavated and foundation base should be compacted properly before laying PCC.<br/>"
@@ -1258,6 +1545,7 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
         "4. Backfilling around foundations should be done using suitable granular material in layers not exceeding 150 mm and well compacted.<br/>"
         "5. Plinth protection of minimum 1.0 m width around the building perimeter is recommended to avoid surface runoff infiltrating the foundation soil."
     )
+    rec_text = soil_rec_text if is_soil_rec else default_rec_text
     if form_data.get("recommendations"):
         rec_text = str(form_data.get("recommendations")).replace("\n", "<br/>")
     story.append(Paragraph(rec_text, styles["BodyJustified"]))
@@ -1275,10 +1563,41 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
     story.append(Spacer(1, 10))
 
     # Signatures Table
+    prepared_by = form_data.get("reportPreparedBy")
+    verified_by = form_data.get("reportVerifiedBy")
+
+    def signature_cell(label: str, people: Any) -> Paragraph:
+        if isinstance(people, dict):
+            people = [people]
+        if not isinstance(people, list):
+            people = []
+        details = []
+        for person in people:
+            formatted = _signature_person(person)
+            name = escape(formatted["full_name"])
+            designation = escape(formatted["designation"])
+            if name or designation:
+                if name and designation:
+                    details.append(f"<b>{name}</b> ({designation})")
+                elif name:
+                    details.append(f"<b>{name}</b>")
+                else:
+                    details.append(designation)
+        if len(details) == 2:
+            details_html = "<br/>and<br/>".join(details)
+        elif len(details) > 2:
+            details_html = ",<br/>".join(details[:-1]) + ",<br/>and<br/>" + details[-1]
+        else:
+            details_html = "".join(details)
+        return Paragraph(
+            f"<b>{label}</b><br/><br/><br/>" + details_html,
+            styles["TableCellBoldLeft"],
+        )
+
     sig_table_data = [
         [
-            Paragraph("<b>Report Prepared By:</b><br/><br/><br/><b>Geotechnical Engineer</b>", styles["TableCellBoldLeft"]),
-            Paragraph("<b>Checked &amp; Approved By:</b><br/><br/><br/><b>Principal Consultant / Director</b>", styles["TableCellBoldLeft"]),
+            signature_cell("Report Prepared By:", prepared_by),
+            signature_cell("Reviewed &amp; Verified By:", verified_by),
         ]
     ]
     t_sig_doc = Table(sig_table_data, colWidths=[USABLE_P_WIDTH / 2, USABLE_P_WIDTH / 2])

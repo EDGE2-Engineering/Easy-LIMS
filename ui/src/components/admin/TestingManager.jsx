@@ -2903,6 +2903,8 @@ const TestingManager = ({
                                 maxDepths = [],
                                 latitudes = [],
                                 longitudes = [],
+                                locations = [],
+                                structureTypes = [],
                                 labTestResults = [],
                                 sbcDetails = [],
                                 grainSizeAnalysis = [],
@@ -2937,6 +2939,12 @@ const TestingManager = ({
                                               </th>
                                               <th className="p-2.5 font-bold whitespace-nowrap">
                                                 Longitude
+                                              </th>
+                                              <th className="p-2.5 font-bold whitespace-nowrap">
+                                                Location
+                                              </th>
+                                              <th className="p-2.5 font-bold whitespace-nowrap">
+                                                Type of Structure
                                               </th>
                                               <th className="p-2.5 font-bold whitespace-nowrap text-center">
                                                 From (m)
@@ -2973,6 +2981,12 @@ const TestingManager = ({
                                                   </td>
                                                   <td className="p-2.5 font-mono text-gray-600 dark:text-muted-foreground whitespace-nowrap">
                                                     {longitudes[bhIdx] || '-'}
+                                                  </td>
+                                                  <td className="p-2.5 text-gray-700 dark:text-muted-foreground">
+                                                    {locations[bhIdx] || '-'}
+                                                  </td>
+                                                  <td className="p-2.5 text-gray-700 dark:text-muted-foreground">
+                                                    {structureTypes[bhIdx] || '-'}
                                                   </td>
                                                   <td className="p-2.5 font-medium text-gray-800 dark:text-foreground whitespace-nowrap text-center">
                                                     {d.fromDepth ?? d.depth ?? '-'}
@@ -4086,7 +4100,7 @@ const TestingManager = ({
                   <div className="space-y-4">
                     {/* Entry Mode Selection - Only for Geotech categories */}
                     {getMaterialAndForms(selectedCategory).isGeotech && (
-                      <div className="flex items-center gap-4 p-2 bg-gray-50 rounded-xl border border-gray-100">
+                      <div className="flex flex-wrap items-center gap-4 p-2 bg-gray-50 rounded-xl border border-gray-100">
                         <Label className="text-xs font-bold text-gray-500 uppercase tracking-wider">
                           Entry Mode
                         </Label>
@@ -4131,6 +4145,12 @@ const TestingManager = ({
                                 </SelectItem>
                               </SelectContent>
                             </Select>
+                            {rlValuesNote ===
+                              'R.L. Values are provided as furnished by the client.' && (
+                              <span className="text-[11px] text-primary font-medium">
+                                Enter Ground R.L. (m) in each borehole below
+                              </span>
+                            )}
                           </>
                         )}
                       </div>
@@ -4147,6 +4167,8 @@ const TestingManager = ({
                             materials.find((m) => String(m.id) === String(selectedCategory))
                               ?.name || selectedCategory
                           }
+                          projectAddress={jobDetails?.project_address || ''}
+                          rlValuesNote={entryMode === 'Manual Augering' ? rlValuesNote : ''}
                           value={testResults[selectedCategory]?.['GeotechData'] || {}}
                           enabledForms={getMaterialAndForms(selectedCategory).forms}
                           onChange={(val) => {

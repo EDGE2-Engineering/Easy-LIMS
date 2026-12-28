@@ -44,13 +44,30 @@ function Show-Help {
 function Invoke-Install {
     Write-Host "Installing root dependencies..." -ForegroundColor Green
     npm install
-    if (Test-Path ui) { Write-Host "Installing UI dependencies..." -ForegroundColor Green; Push-Location ui; npm install; Pop-Location }
+    if (Test-Path ui) {
+        Write-Host "Installing UI dependencies..." -ForegroundColor Green
+        Push-Location ui
+        try {
+            npm install
+        } finally {
+            Pop-Location
+        }
+    }
 }
 
 function Invoke-Build {
     Invoke-Install
     Write-Host "Building UI frontend..." -ForegroundColor Green
-    if (Test-Path ui) { Push-Location ui; npm run build; Pop-Location } else { npm run build }
+    if (Test-Path ui) {
+        Push-Location ui
+        try {
+            npm run build
+        } finally {
+            Pop-Location
+        }
+    } else {
+        npm run build
+    }
     Write-Host "Copying dist to server/dist..." -ForegroundColor Green
     if (-not (Test-Path server/dist)) { New-Item -ItemType Directory -Path server/dist -Force }
     if (Test-Path ui/dist) { Copy-Item -Recurse -Force ui/dist/* server/dist/ }
@@ -102,9 +119,7 @@ function Invoke-Dev {
     Write-Host "Installing Python dependencies..." -ForegroundColor Green
     & $py -m pip install -r server/requirements.txt uvicorn
     Write-Host "Starting FastAPI server on http://0.0.0.0:8000..." -ForegroundColor Green
-    Push-Location server
-    & $py -m uvicorn main:app --host 0.0.0.0 --reload --port 8000
-    Pop-Location
+    & $py -m uvicorn main:app --app-dir "$PSScriptRoot\server" --reload-dir "$PSScriptRoot\server" --host 0.0.0.0 --reload --port 8000
 }
 
 function Invoke-Preview {
@@ -113,9 +128,7 @@ function Invoke-Preview {
     Write-Host "Installing Python dependencies..." -ForegroundColor Green
     & $py -m pip install -r server/requirements.txt uvicorn
     Write-Host "Starting FastAPI server on http://0.0.0.0:8000..." -ForegroundColor Green
-    Push-Location server
-    & $py -m uvicorn main:app --host 0.0.0.0 --port 8000
-    Pop-Location
+    & $py -m uvicorn main:app --app-dir "$PSScriptRoot\server" --host 0.0.0.0 --port 8000
 }
 
 function Invoke-Stop {
@@ -134,18 +147,24 @@ function Invoke-Stop {
 function Invoke-AndroidInstall {
     Write-Host "Installing mobile dependencies..." -ForegroundColor Green
     Push-Location mobile-apps/android
-    npm install
-    Pop-Location
+    try {
+        npm install
+    } finally {
+        Pop-Location
+    }
 }
 
 function Invoke-Android {
     Invoke-AndroidInstall
     Write-Host "Syncing app configuration..." -ForegroundColor Green
     Push-Location mobile-apps/android
-    npx expo prebuild --platform android
-    Write-Host "Starting Android build/run process..." -ForegroundColor Green
-    npm run android
-    Pop-Location
+    try {
+        npx expo prebuild --platform android
+        Write-Host "Starting Android build/run process..." -ForegroundColor Green
+        npm run android
+    } finally {
+        Pop-Location
+    }
 }
 
 function Get-PythonPath {

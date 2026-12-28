@@ -305,7 +305,15 @@ function SoilTypeSelect({ value, onChange }) {
 // Toggle to control Sub-Soil Profile tab visibility (set to true to unhide)
 const SHOW_SUBSOIL_TAB = false;
 
-export default function GeotechTestForm({ value, onChange, materialCategory, enabledForms }) {
+export default function GeotechTestForm({
+  value,
+  onChange,
+  materialCategory,
+  enabledForms,
+  projectAddress = '',
+  rlValuesNote = '',
+}) {
+  const showGroundRL = rlValuesNote === 'R.L. Values are provided as furnished by the client.';
   const categoryLower = materialCategory?.toLowerCase().trim();
   const isRock = categoryLower === 'rock';
   const isSoilAndRock = categoryLower === 'soil and rock' || categoryLower === 'soil & rock';
@@ -428,6 +436,15 @@ export default function GeotechTestForm({ value, onChange, materialCategory, ena
     maxDepths: initialMaxDepths,
     latitudes: value?.latitudes || [],
     longitudes: value?.longitudes || [],
+    locations: value?.locations || [],
+    structureTypes: value?.structureTypes || [],
+    boreholeRLs:
+      value?.boreholeRLs ||
+      (Array.isArray(value?.sbcDetails)
+        ? value.sbcDetails.map((bhSbc) =>
+            Array.isArray(bhSbc) ? (bhSbc[0]?.boreholeRL ?? '') : (bhSbc?.boreholeRL ?? '')
+          )
+        : []),
     labTestResults: value?.labTestResults
       ? value.labTestResults.map((boreholeResults) =>
           boreholeResults.map((entry) => ({
@@ -672,7 +689,69 @@ export default function GeotechTestForm({ value, onChange, materialCategory, ena
     setFormData({ ...formData, longitudes: newLongitudes });
   };
 
+  const handleLocationChange = (boreholeIndex, val) => {
+    const newLocations = [...(formData.locations || [])];
+    while (newLocations.length < boreholeIndex) {
+      newLocations.push('');
+    }
+    newLocations[boreholeIndex] = val;
+    setFormData({ ...formData, locations: newLocations });
+  };
+
+  const handleStructureTypeChange = (boreholeIndex, val) => {
+    const newStructureTypes = [...(formData.structureTypes || [])];
+    while (newStructureTypes.length < boreholeIndex) {
+      newStructureTypes.push('');
+    }
+    newStructureTypes[boreholeIndex] = val;
+    setFormData({ ...formData, structureTypes: newStructureTypes });
+  };
+
+  const handleBoreholeRLChange = (boreholeIndex, val) => {
+    const newBoreholeRLs = [...(formData.boreholeRLs || [])];
+    while (newBoreholeRLs.length < boreholeIndex) {
+      newBoreholeRLs.push('');
+    }
+    newBoreholeRLs[boreholeIndex] = val;
+
+    const newSbcDetails = [...(formData.sbcDetails || [])];
+    while (newSbcDetails.length <= boreholeIndex) {
+      newSbcDetails.push([{}]);
+    }
+    const bhSbcEntries = Array.isArray(newSbcDetails[boreholeIndex])
+      ? newSbcDetails[boreholeIndex]
+      : [newSbcDetails[boreholeIndex] || {}];
+    newSbcDetails[boreholeIndex] = (bhSbcEntries.length > 0 ? bhSbcEntries : [{}]).map((entry) => ({
+      ...(entry || {}),
+      boreholeRL: val,
+    }));
+
+    setFormData({
+      ...formData,
+      boreholeRLs: newBoreholeRLs,
+      sbcDetails: newSbcDetails,
+    });
+  };
+
   const addBorehole = () => {
+    const nextLocations = [...(formData.locations || [])];
+    while (nextLocations.length < formData.boreholeLogs.length) {
+      nextLocations.push('');
+    }
+    nextLocations.push('');
+
+    const nextStructureTypes = [...(formData.structureTypes || [])];
+    while (nextStructureTypes.length < formData.boreholeLogs.length) {
+      nextStructureTypes.push('');
+    }
+    nextStructureTypes.push('');
+
+    const nextBoreholeRLs = [...(formData.boreholeRLs || [])];
+    while (nextBoreholeRLs.length < formData.boreholeLogs.length) {
+      nextBoreholeRLs.push('');
+    }
+    nextBoreholeRLs.push('');
+
     setFormData({
       ...formData,
       boreholeLogs: [
@@ -698,6 +777,9 @@ export default function GeotechTestForm({ value, onChange, materialCategory, ena
       maxDepths: [...(formData.maxDepths || []), ''],
       latitudes: [...(formData.latitudes || []), ''],
       longitudes: [...(formData.longitudes || []), ''],
+      locations: nextLocations,
+      structureTypes: nextStructureTypes,
+      boreholeRLs: nextBoreholeRLs,
       sbcDetails: [...formData.sbcDetails, [{}]],
       labTestResults: [
         ...formData.labTestResults,
@@ -765,6 +847,12 @@ export default function GeotechTestForm({ value, onChange, materialCategory, ena
     newLatitudes.splice(index, 1);
     const newLongitudes = [...(formData.longitudes || [])];
     newLongitudes.splice(index, 1);
+    const newLocations = [...(formData.locations || [])];
+    newLocations.splice(index, 1);
+    const newStructureTypes = [...(formData.structureTypes || [])];
+    newStructureTypes.splice(index, 1);
+    const newBoreholeRLs = [...(formData.boreholeRLs || [])];
+    newBoreholeRLs.splice(index, 1);
     const newSbc = [...formData.sbcDetails];
     newSbc.splice(index, 1);
     const newLab = [...formData.labTestResults];
@@ -777,6 +865,9 @@ export default function GeotechTestForm({ value, onChange, materialCategory, ena
       maxDepths: newMaxDepths,
       latitudes: newLatitudes,
       longitudes: newLongitudes,
+      locations: newLocations,
+      structureTypes: newStructureTypes,
+      boreholeRLs: newBoreholeRLs,
       sbcDetails: newSbc,
       labTestResults: newLab,
       grainSizeAnalysis: newSieve,
@@ -1724,9 +1815,27 @@ export default function GeotechTestForm({ value, onChange, materialCategory, ena
                     key={boreholeIndex}
                     className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm"
                   >
-                    <div className="flex justify-between items-center mb-4">
-                      <h4 className="text-sm font-bold text-gray-800">BH - {boreholeIndex + 1}</h4>
-                      <div className="flex items-end gap-4">
+                    <div className="mb-4 space-y-3">
+                      <div className="flex justify-between items-center">
+                        <h4 className="text-sm font-bold text-gray-800">BH - {boreholeIndex + 1}</h4>
+                        {formData.boreholeLogs.length > 1 && (
+                          <Button
+                            type="button"
+                            variant="destructive"
+                            size="sm"
+                            onClick={() => removeBorehole(boreholeIndex)}
+                            className="bg-red-50 text-red-600 hover:bg-red-100 dark:bg-red-900/40 dark:text-red-400 dark:hover:bg-red-900/60"
+                            title="Remove this entire borehole and its associated data"
+                          >
+                            <Trash2 className="w-4 h-4 mr-2" /> Remove Borehole
+                          </Button>
+                        )}
+                      </div>
+                      <div
+                        className={`grid grid-cols-1 sm:grid-cols-2 gap-3 ${
+                          showGroundRL ? 'lg:grid-cols-4' : 'lg:grid-cols-3'
+                        }`}
+                      >
                         <div className="flex flex-col gap-1">
                           <Label className="text-left text-xs">
                             Maximum Depth of Exploration (m)
@@ -1750,7 +1859,7 @@ export default function GeotechTestForm({ value, onChange, materialCategory, ena
                         <div className="flex flex-col gap-1">
                           <Label className="text-left text-xs">Latitude (°)</Label>
                           <Input
-                            className="h-8 text-xs w-36"
+                            className="h-8 text-xs w-full"
                             placeholder="e.g. 12.971599"
                             value={formData.latitudes?.[boreholeIndex] ?? ''}
                             onChange={(e) => handleLatitudeChange(boreholeIndex, e.target.value)}
@@ -1759,25 +1868,73 @@ export default function GeotechTestForm({ value, onChange, materialCategory, ena
                         <div className="flex flex-col gap-1">
                           <Label className="text-left text-xs">Longitude (°)</Label>
                           <Input
-                            className="h-8 text-xs w-36"
+                            className="h-8 text-xs w-full"
                             placeholder="e.g. 77.594566"
                             value={formData.longitudes?.[boreholeIndex] ?? ''}
                             onChange={(e) => handleLongitudeChange(boreholeIndex, e.target.value)}
                           />
                         </div>
+                        {showGroundRL && (
+                          <div className="flex flex-col gap-1">
+                            <Label className="text-left text-xs">Ground R.L. (m)</Label>
+                            <Input
+                              type="number"
+                              step="0.001"
+                              className="h-8 text-xs w-full"
+                              placeholder="e.g. 100.000"
+                              value={
+                                formData.boreholeRLs?.[boreholeIndex] ??
+                                formData.sbcDetails?.[boreholeIndex]?.[0]?.boreholeRL ??
+                                ''
+                              }
+                              onChange={(e) =>
+                                handleBoreholeRLChange(boreholeIndex, e.target.value)
+                              }
+                            />
+                          </div>
+                        )}
                       </div>
-                      {formData.boreholeLogs.length > 1 && (
-                        <Button
-                          type="button"
-                          variant="destructive"
-                          size="sm"
-                          onClick={() => removeBorehole(boreholeIndex)}
-                          className="bg-red-50 text-red-600 hover:bg-red-100 dark:bg-red-900/40 dark:text-red-400 dark:hover:bg-red-900/60"
-                          title="Remove this entire borehole and its associated data"
-                        >
-                          <Trash2 className="w-4 h-4 mr-2" /> Remove Borehole
-                        </Button>
-                      )}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="flex flex-col gap-1">
+                          <div className="flex items-center gap-2 min-h-[16px]">
+                            <Label className="text-left text-xs">Location</Label>
+                            <button
+                              type="button"
+                              disabled={!projectAddress}
+                              onClick={() => handleLocationChange(boreholeIndex, projectAddress)}
+                              className="text-[11px] font-medium text-primary underline hover:text-primary/80 disabled:text-gray-400 disabled:no-underline disabled:cursor-not-allowed"
+                              title={
+                                projectAddress
+                                  ? `Fill with: ${projectAddress}`
+                                  : 'No project address set for this job'
+                              }
+                            >
+                              Same as Project Address
+                            </button>
+                          </div>
+                          <Input
+                            type="text"
+                            className="h-8 text-xs w-full"
+                            placeholder="Enter borehole location"
+                            value={formData.locations?.[boreholeIndex] ?? ''}
+                            onChange={(e) => handleLocationChange(boreholeIndex, e.target.value)}
+                          />
+                        </div>
+                        <div className="flex flex-col gap-1">
+                          <div className="flex items-center min-h-[16px]">
+                            <Label className="text-left text-xs">Type of Structure</Label>
+                          </div>
+                          <Input
+                            type="text"
+                            className="h-8 text-xs w-full"
+                            placeholder="Enter type of structure"
+                            value={formData.structureTypes?.[boreholeIndex] ?? ''}
+                            onChange={(e) =>
+                              handleStructureTypeChange(boreholeIndex, e.target.value)
+                            }
+                          />
+                        </div>
+                      </div>
                     </div>
 
                     {isDepthMismatch && (

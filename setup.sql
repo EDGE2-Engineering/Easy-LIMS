@@ -124,3 +124,7 @@ CREATE INDEX IF NOT EXISTS idx_app_settings_key ON app_settings(setting_key);
 -- 9. Material Inward Register Auxiliary Columns
 ALTER TABLE material_inward_register ADD COLUMN IF NOT EXISTS field_tests JSONB DEFAULT '[]'::jsonb;
 
+-- 10. Jobs Auxiliary Columns
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS is_nabl_project BOOLEAN NOT NULL DEFAULT FALSE;
+CREATE INDEX IF NOT EXISTS idx_jobs_is_nabl_project ON jobs(is_nabl_project);
+

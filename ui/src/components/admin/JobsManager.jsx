@@ -109,6 +109,7 @@ const JobsManager = ({ id }) => {
   // Advanced Filters State (from ExpensesManager)
   const [filterByCreator, setFilterByCreator] = useState('all');
   const [filterByClient, setFilterByClient] = useState('all');
+  const [filterByNabl, setFilterByNabl] = useState('all');
   const [filterDateStart, setFilterDateStart] = useState('');
   const [filterDateEnd, setFilterDateEnd] = useState('');
   const [datePreset, setDatePreset] = useState('custom');
@@ -165,6 +166,7 @@ const JobsManager = ({ id }) => {
       'Job Code',
       'Client',
       'Project Name',
+      'NABL Project',
       'Quotation Amount',
       'Created On',
       'Created By',
@@ -174,6 +176,7 @@ const JobsManager = ({ id }) => {
       r.job_code,
       `"${r.clients?.client_name?.replace(/"/g, '""') || ''}"`,
       `"${r.project_name?.replace(/"/g, '""') || ''}"`,
+      r.is_nabl_project ? 'Yes' : 'No',
       r.quotationAmount || 0,
       new Date(r.created_at).toLocaleDateString('en-IN'),
       r.users?.full_name || '-',
@@ -451,6 +454,7 @@ const JobsManager = ({ id }) => {
     searchTerm,
     filterStatus,
     filterByClient,
+    filterByNabl,
     filterDateStart,
     filterDateEnd,
   ]);
@@ -657,6 +661,9 @@ const JobsManager = ({ id }) => {
       if (filterByClient && filterByClient !== 'all') {
         query = query.eq('client_id', filterByClient);
       }
+      if (filterByNabl === 'true' || filterByNabl === 'false') {
+        query = query.eq('is_nabl_project', filterByNabl === 'true');
+      }
       if (filterDateStart) {
         query = query.gte('created_at', filterDateStart);
       }
@@ -751,19 +758,27 @@ const JobsManager = ({ id }) => {
         .eq('job_id', editingRecord.id);
 
       // Find GeotechData (Soil and Rock > Soil > Rock priority)
+      const resolveCategoryName = (cat) =>
+        materials.find((m) => String(m.id) === String(cat))?.name || cat || '';
+
       let geotechData = null;
+      let geotechMaterialType = '';
       for (const cat of ['Soil and Rock', 'Soil', 'Rock']) {
         const entry = (testData || []).find(
-          (t) => t.category?.toLowerCase().trim() === cat.toLowerCase()
+          (t) => resolveCategoryName(t.category).toLowerCase().trim() === cat.toLowerCase()
         );
         if (entry?.results?.GeotechData) {
           geotechData = entry.results.GeotechData;
+          geotechMaterialType = resolveCategoryName(entry.category).trim();
           break;
         }
       }
       if (!geotechData && testData?.length) {
         const anyEntry = testData.find((t) => t.results?.GeotechData);
-        if (anyEntry) geotechData = anyEntry.results.GeotechData;
+        if (anyEntry) {
+          geotechData = anyEntry.results.GeotechData;
+          geotechMaterialType = resolveCategoryName(anyEntry.category).trim();
+        }
       }
       console.log(
         '[handleGenerateReport] testData categories:',
@@ -796,6 +811,8 @@ const JobsManager = ({ id }) => {
         maxDepths: [],
         latitudes: [],
         longitudes: [],
+        locations: [],
+        structureTypes: [],
         labTestResults: [
           [
             {
@@ -883,6 +900,7 @@ const JobsManager = ({ id }) => {
         clientAddress: editingRecord.clients?.client_address || '',
         latitude: existingContent.latitude || '',
         longitude: existingContent.longitude || '',
+        jobId: editingRecord.id,
         siteId: editingRecord.job_code || '',
         anchorId: existingContent.anchorId || '',
         siteName: editingRecord.project_name || '',
@@ -918,6 +936,7 @@ const JobsManager = ({ id }) => {
           { value: 'Ground water table [VALUE] at the time of investigation in the bore hole.' },
         ],
         recommendationTypes: existingContent.recommendationTypes || { rock: false, soil: true },
+        materialType: geotechMaterialType || existingContent.materialType || '',
         sitePhotos: existingContent.sitePhotos || [],
         // Always use fresh geotech data from job_tests
         ...(geotechData
@@ -932,6 +951,12 @@ const JobsManager = ({ id }) => {
               longitudes: geotechData.longitudes?.length
                 ? geotechData.longitudes
                 : existingContent.longitudes || [],
+              locations: geotechData.locations?.length
+                ? geotechData.locations
+                : existingContent.locations || [],
+              structureTypes: geotechData.structureTypes?.length
+                ? geotechData.structureTypes
+                : existingContent.structureTypes || [],
             }
           : defaultGeotechData),
       };
@@ -941,15 +966,15 @@ const JobsManager = ({ id }) => {
       // Call Backend REST API to generate the PDF
       try {
         toast({
-          title: 'Generating Report in Backend...',
-          description: 'Sending entire inputs to backend REST API.',
+          title: 'Generating Report...',
+          description: 'Sumbitting details to generate report PDF...',
         });
         const pdfBlob = await apiClient.api.reports.generatePdf(formData);
         const url = URL.createObjectURL(pdfBlob);
         setReportPdfUrl(url);
         toast({
           title: 'Report PDF Generated',
-          description: 'PDF received from backend API successfully.',
+          description: 'Reported PDF file generated successfully.',
           className: 'bg-green-50 border-green-200 text-green-900',
         });
       } catch (backendErr) {
@@ -1119,6 +1144,7 @@ const JobsManager = ({ id }) => {
         client_id: clientId,
         project_name: editingRecord.project_name || '',
         project_address: editingRecord.project_address || null,
+        is_nabl_project: Boolean(editingRecord.is_nabl_project),
         work_order_id: editingRecord.work_order_id || null,
         status: editingRecord.status,
         ...(editingRecord.test_types ? { test_types: editingRecord.test_types } : {}),
@@ -1329,6 +1355,10 @@ const JobsManager = ({ id }) => {
       // Client filter
       if (filterByClient !== 'all' && String(r.client_id) !== String(filterByClient)) return false;
 
+      // NABL Project filter
+      if (filterByNabl === 'true' && !r.is_nabl_project) return false;
+      if (filterByNabl === 'false' && Boolean(r.is_nabl_project)) return false;
+
       // Date range filter
       if (filterDateStart && new Date(r.created_at) < new Date(filterDateStart + 'T00:00:00'))
         return false;
@@ -1370,6 +1400,7 @@ const JobsManager = ({ id }) => {
     sortOrder,
     filterByCreator,
     filterByClient,
+    filterByNabl,
     filterDateStart,
     filterDateEnd,
   ]);
@@ -1383,7 +1414,15 @@ const JobsManager = ({ id }) => {
   // Reset to page 1 when search or filter values change
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchTerm, filterStatus, filterByCreator, filterByClient, filterDateStart, filterDateEnd]);
+  }, [
+    searchTerm,
+    filterStatus,
+    filterByCreator,
+    filterByClient,
+    filterByNabl,
+    filterDateStart,
+    filterDateEnd,
+  ]);
 
   const resetAll = () => {
     setSearchTerm('');
@@ -1392,6 +1431,7 @@ const JobsManager = ({ id }) => {
     setSortOrder('desc');
     setFilterByCreator('all');
     setFilterByClient('all');
+    setFilterByNabl('all');
     setFilterDateStart('');
     setFilterDateEnd('');
     setDatePreset('custom');
@@ -1835,6 +1875,22 @@ const JobsManager = ({ id }) => {
                     />
                   )}
                 </div>
+                <div className="flex items-center space-x-2 md:col-span-2 lg:col-span-3">
+                  <Checkbox
+                    id="is-nabl-project"
+                    checked={Boolean(editingRecord.is_nabl_project)}
+                    onCheckedChange={(checked) =>
+                      setEditingRecord({ ...editingRecord, is_nabl_project: Boolean(checked) })
+                    }
+                    disabled={!canModify}
+                  />
+                  <Label
+                    htmlFor="is-nabl-project"
+                    className="text-sm font-bold text-gray-700 dark:text-gray-200 cursor-pointer select-none"
+                  >
+                    NABL Project
+                  </Label>
+                </div>
               </div>
             </div>
           </div>
@@ -2177,6 +2233,7 @@ const JobsManager = ({ id }) => {
                       status: WORKFLOW_STATES.JOB_CREATED,
                       project_name: '',
                       client_id: '',
+                      is_nabl_project: false,
                     });
                     setIsAddingNew(true);
                   }}
@@ -2209,6 +2266,7 @@ const JobsManager = ({ id }) => {
                   {(filterStatus !== 'all' ||
                     filterByCreator !== 'all' ||
                     filterByClient !== 'all' ||
+                    filterByNabl !== 'all' ||
                     filterDateStart ||
                     filterDateEnd) && (
                     <Badge className="ml-2 bg-primary text-white scale-75">!</Badge>
@@ -2417,6 +2475,22 @@ const JobsManager = ({ id }) => {
                   menuPosition={'fixed'}
                 />
               </div>
+              {/* NABL Project Filter */}
+              <div className="space-y-2">
+                <Label className="text-[10px] font-bold text-gray-400 uppercase tracking-widest">
+                  NABL Project
+                </Label>
+                <Select value={filterByNabl} onValueChange={setFilterByNabl}>
+                  <SelectTrigger className="w-full h-10 text-sm bg-gray-50 border-transparent rounded-xl">
+                    <SelectValue placeholder="All" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All</SelectItem>
+                    <SelectItem value="true">Yes</SelectItem>
+                    <SelectItem value="false">No</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
             </div>
           </div>
         )}
@@ -2497,6 +2571,9 @@ const JobsManager = ({ id }) => {
                 <th className="text-left py-3 px-3 font-bold text-gray-400 uppercase tracking-widest text-[10px] whitespace-nowrap">
                   Client & Project Name
                 </th>
+                <th className="text-center py-3 px-2 font-bold text-gray-400 uppercase tracking-widest text-[10px] whitespace-nowrap">
+                  NABL Project
+                </th>
                 <th className="text-right py-3 px-3 font-bold text-gray-400 uppercase tracking-widest text-[10px] whitespace-nowrap">
                   Amount
                 </th>
@@ -2517,7 +2594,7 @@ const JobsManager = ({ id }) => {
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={7} className="py-20 text-center">
+                  <td colSpan={8} className="py-20 text-center">
                     <div className="flex flex-col items-center justify-center">
                       <Loader2 className="w-8 h-8 animate-spin text-primary mb-4" />
                       <p className="text-muted-foreground">Loading jobs...</p>
@@ -2526,7 +2603,7 @@ const JobsManager = ({ id }) => {
                 </tr>
               ) : paginatedRecords.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-10 text-center text-muted-foreground">
+                  <td colSpan={8} className="py-10 text-center text-muted-foreground">
                     No jobs found.
                   </td>
                 </tr>
@@ -2557,6 +2634,17 @@ const JobsManager = ({ id }) => {
                         <div className="mt-2 text-[10px] text-gray-400 break-all">
                           GSTIN: {r.gstin || r.clients?.gstin}
                         </div>
+                      )}
+                    </td>
+                    <td className="py-4 px-2 text-center whitespace-nowrap align-top">
+                      {r.is_nabl_project ? (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-900/30 dark:text-emerald-300 dark:border-emerald-800">
+                          Yes
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-gray-100 text-gray-600 border border-gray-200 dark:bg-gray-800 dark:text-gray-400 dark:border-gray-700">
+                          No
+                        </span>
                       )}
                     </td>
                     <td className="py-4 px-3 text-right whitespace-nowrap align-top">

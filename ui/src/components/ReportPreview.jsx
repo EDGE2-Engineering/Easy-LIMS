@@ -508,10 +508,6 @@ const GeotechnicalExplorationBlock = ({ data }) => {
         Designation (RQD) = (Total Length of core pieces of 100mm & above in Length / length of run)
         x 100). Core recovery percentage and RQD were computed for every drilled run based on the
         length of cores retrieved.
-        <br />
-        <b>Water Level Observation:</b> The depth of ground water table (G.W.T) was checked/
-        measured in all {numBoreholes || 'two'} bore holes. Ground water table was not found in any of the bore holes
-        during the boring activity.
       </p>
 
       <h3 className="text-sm font-bold text-blue-800 uppercase tracking-wide mb-2">
@@ -585,6 +581,19 @@ const GeotechnicalExplorationBlock = ({ data }) => {
       </table>
       <p className="text-xs text-gray-800 w-full ">
         *All test results have been compiled and are presented in the Annexure-II of this report.
+      </p>
+      <p className="text-xs text-gray-800 leading-relaxed mt-2">
+        <b>Water Level Observation:</b> The depth of ground water table (G.W.T) was checked/
+        measured in all {numBoreholes || 'two'} bore holes.{' '}
+        <b>
+          {(() => {
+            const raw = (data.groundWaterTable || '').trim();
+            if (!raw || ['not encountered', 'not found', 'nil', 'none', 'na', '-'].includes(raw.toLowerCase())) {
+              return 'Ground water table was not encountered in any of the boreholes during the sampling activity.';
+            }
+            return raw;
+          })()}
+        </b>
       </p>
     </div>
   );
@@ -1566,7 +1575,7 @@ const SbcSummaryBlock = ({ rows, format, rlValuesNote, projectName, siteAddress 
                     </td>
                     <td className="border border-gray-400 px-1 py-1 text-center font-bold font-mono text-gray-900">
                       {computed.computedRecommendedSbc != null
-                        ? Number(computed.computedRecommendedSbc).toFixed(2)
+                        ? Math.round(Number(computed.computedRecommendedSbc) / 5) * 5
                         : '-'}
                     </td>
                   </tr>

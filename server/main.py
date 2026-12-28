@@ -798,6 +798,7 @@ class JobCreate(BaseModel):
     created_by: int
     job_code: Optional[str] = None
     project_address: Optional[str] = None
+    is_nabl_project: Optional[bool] = False
     status: Optional[str] = "NEW"
     work_order_id: Optional[str] = None
     test_types: Optional[Any] = None
@@ -807,6 +808,7 @@ class JobUpdate(BaseModel):
     project_name: Optional[str] = None
     job_code: Optional[str] = None
     project_address: Optional[str] = None
+    is_nabl_project: Optional[bool] = None
     status: Optional[str] = None
     work_order_id: Optional[str] = None
     test_types: Optional[Any] = None
@@ -822,6 +824,7 @@ async def list_jobs(
     status: Optional[str] = None,
     client_id: Optional[str] = None,
     created_by: Optional[str] = None,
+    is_nabl_project: Optional[bool] = None,
     date_from: Optional[str] = None,
     date_to: Optional[str] = None,
     sort_by: str = "created_at",
@@ -870,6 +873,12 @@ async def list_jobs(
         elif len(parsed) > 1:
             params.append(parsed)
             where_parts.append(f"j.created_by = ANY(${len(params)}::int[])")
+
+    if is_nabl_project is not None:
+        if is_nabl_project:
+            where_parts.append("j.is_nabl_project = TRUE")
+        else:
+            where_parts.append("COALESCE(j.is_nabl_project, FALSE) = FALSE")
 
     if date_from:
         params.append(date_from)
@@ -1041,14 +1050,15 @@ async def create_job(job: JobCreate):
 
     test_types_str = format_content(job.test_types) if job.test_types is not None else None
     query = """
-        INSERT INTO jobs (job_code, project_name, project_address, status, test_types, work_order_id, client_id, created_by, updated_by, created_at, updated_at)
-        VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, NOW(), NOW())
+        INSERT INTO jobs (job_code, project_name, project_address, is_nabl_project, status, test_types, work_order_id, client_id, created_by, updated_by, created_at, updated_at)
+        VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, NOW(), NOW())
         RETURNING *
     """
     params = [
         job.job_code,
         job.project_name,
         job.project_address,
+        bool(job.is_nabl_project),
         job.status or "NEW",
         test_types_str,
         job.work_order_id,
@@ -1084,6 +1094,10 @@ async def update_job(job_id: int, payload: JobUpdate):
     if payload.project_address is not None:
         params.append(payload.project_address)
         update_fields.append(f"project_address = ${len(params)}")
+
+    if payload.is_nabl_project is not None:
+        params.append(bool(payload.is_nabl_project))
+        update_fields.append(f"is_nabl_project = ${len(params)}")
 
     if payload.status is not None:
         params.append(payload.status)
@@ -5333,16 +5347,72 @@ async def delete_report(report_id: int):
 # Backend Report PDF Generation REST APIs
 # ============================================================================
 try:
-    from report_generator import generate_report_pdf
+    from report_generator import ROLE_DESIGNATIONS, generate_report_pdf
 except ImportError:
     try:
-        from server.report_generator import generate_report_pdf
+        from server.report_generator import ROLE_DESIGNATIONS, generate_report_pdf
     except ImportError:
+        ROLE_DESIGNATIONS = {}
         generate_report_pdf = None
+
+
+def report_signature_person(user):
+    if not user:
+        return None
+
+    role = str(user.get("role") or "")
+    return {
+        "full_name": str(user.get("full_name") or ""),
+        "designation": ROLE_DESIGNATIONS.get(role.lower(), role),
+    }
+
+
+async def resolve_report_signatories(conn, job_id, verifier_fallback=None):
+    prepared_by = []
+    verified_by = None
+    if job_id is not None:
+        try:
+            parsed_job_id = int(job_id)
+        except (TypeError, ValueError):
+            parsed_job_id = None
+
+        if parsed_job_id is not None:
+            assigned_technicians = await fetch_with_coerced_params(
+                conn,
+                """
+                SELECT COALESCE(NULLIF(BTRIM(u.full_name), ''), u.username) AS full_name, u.role
+                FROM job_to_technicians jt
+                JOIN users u ON u.id = jt.technician_id
+                WHERE jt.job_id = $1
+                ORDER BY full_name, u.id
+                """,
+                [parsed_job_id],
+            )
+            prepared_by = [report_signature_person(dict(user)) for user in assigned_technicians]
+
+            generator_rows = await fetch_with_coerced_params(
+                conn,
+                """
+                SELECT u.full_name, u.role
+                FROM job_workflow_logs l
+                JOIN users u ON u.id = l.performed_by
+                WHERE l.job_id = $1 AND l.action_id = 'GENERATE_REPORT'
+                ORDER BY l.created_at DESC, l.id DESC
+                LIMIT 1
+                """,
+                [parsed_job_id],
+            )
+            if generator_rows:
+                verified_by = report_signature_person(dict(generator_rows[0]))
+
+    if verified_by is None:
+        verified_by = report_signature_person(verifier_fallback)
+    return prepared_by, verified_by
+
 
 @app.post("/api/reports/generate", tags=["Test Reports"], summary="Generate PDF report from complete inputs")
 @app.post("/api/reports/generate-pdf", tags=["Test Reports"], summary="Generate PDF report alias")
-async def generate_report_endpoint(payload: Dict[str, Any] = Body(...)):
+async def generate_report_endpoint(request: Request, payload: Dict[str, Any] = Body(...)):
     """
     Takes the entire report input payload (client, project, site, borehole logs,
     lab tests, sbc details, chemical analysis, recommendations, etc.)
@@ -5350,11 +5420,22 @@ async def generate_report_endpoint(payload: Dict[str, Any] = Body(...)):
     """
     if not generate_report_pdf:
         raise HTTPException(status_code=500, detail="Report generator engine not initialized")
+    if not db_pool:
+        raise HTTPException(status_code=500, detail="Database not connected")
     try:
         data = payload.get("content") or payload.get("formData") or payload
         if not isinstance(data, dict):
             data = payload
+        data = dict(data)
 
+        async with db_pool.acquire() as conn:
+            prepared_by, verified_by = await resolve_report_signatories(
+                conn,
+                data.get("jobId") or data.get("job_id"),
+                getattr(request.state, "current_user", None),
+            )
+        data["reportPreparedBy"] = prepared_by
+        data["reportVerifiedBy"] = verified_by
         pdf_bytes = generate_report_pdf(data)
 
         raw_num = data.get("reportId") or data.get("report_number") or data.get("siteId") or "Report"
@@ -5375,7 +5456,7 @@ async def generate_report_endpoint(payload: Dict[str, Any] = Body(...)):
         raise HTTPException(status_code=500, detail=f"Failed to generate report PDF: {str(e)}")
 
 @app.get("/api/reports/{report_id}/pdf", tags=["Test Reports"], summary="Get report PDF by report ID")
-async def get_report_pdf_endpoint(report_id: int):
+async def get_report_pdf_endpoint(report_id: int, request: Request):
     if not db_pool:
         raise HTTPException(status_code=500, detail="Database not connected")
     if not generate_report_pdf:
@@ -5396,6 +5477,13 @@ async def get_report_pdf_endpoint(report_id: int):
         if "reportId" not in content and report.get("report_number"):
             content["reportId"] = report["report_number"]
 
+        prepared_by, verified_by = await resolve_report_signatories(
+            conn,
+            content.get("jobId") or content.get("job_id"),
+            getattr(request.state, "current_user", None),
+        )
+        content["reportPreparedBy"] = prepared_by
+        content["reportVerifiedBy"] = verified_by
         pdf_bytes = generate_report_pdf(content)
         raw_num = report.get("report_number") or f"report_{report_id}"
         safe_num = re.sub(r"[^\w\-.]", "_", str(raw_num))
@@ -5411,7 +5499,7 @@ async def get_report_pdf_endpoint(report_id: int):
         )
 
 @app.get("/api/documents/{doc_id}/pdf", tags=["Documents"], summary="Get document PDF by document ID")
-async def get_document_pdf_endpoint(doc_id: int):
+async def get_document_pdf_endpoint(doc_id: int, request: Request):
     if not db_pool:
         raise HTTPException(status_code=500, detail="Database not connected")
     if not generate_report_pdf:
@@ -5432,6 +5520,13 @@ async def get_document_pdf_endpoint(doc_id: int):
         if "reportId" not in content and doc.get("quote_number"):
             content["reportId"] = doc["quote_number"]
 
+        prepared_by, verified_by = await resolve_report_signatories(
+            conn,
+            doc.get("job_id") or content.get("jobId") or content.get("job_id"),
+            getattr(request.state, "current_user", None),
+        )
+        content["reportPreparedBy"] = prepared_by
+        content["reportVerifiedBy"] = verified_by
         pdf_bytes = generate_report_pdf(content)
         raw_num = doc.get("quote_number") or f"doc_{doc_id}"
         safe_num = re.sub(r"[^\w\-.]", "_", str(raw_num))
