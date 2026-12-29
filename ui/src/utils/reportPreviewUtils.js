@@ -65,7 +65,26 @@ const paginateChunks = (items, firstSize, contSize) => {
   return pages;
 };
 
-const filterKvRows = (rows) => (rows || []).filter((r) => r?.key?.trim() || r?.value?.trim());
+const filterKvRows = (rows) =>
+  (rows || [])
+    .map((r) => {
+      if (!r) return null;
+      if (typeof r === 'string') {
+        const trimmed = r.trim();
+        return trimmed ? { key: trimmed, value: '' } : null;
+      }
+      if ('code' in r || 'description' in r) {
+        const code = String(r.code ?? '').trim();
+        const desc = String(r.description ?? '').trim();
+        if (!code && !desc) return null;
+        return { key: code || desc, value: code ? desc : '' };
+      }
+      if (r.key?.trim() || r.value?.trim()) {
+        return r;
+      }
+      return null;
+    })
+    .filter(Boolean);
 
 export const normalizeReportData = (formData) => ({
   reportId: formData.reportId || '',
@@ -101,6 +120,8 @@ export const normalizeReportData = (formData) => ({
   startDates: formData.startDates || [],
   completionDates: formData.completionDates || [],
   gwtValues: formData.gwtValues || [],
+  locations: formData.locations || [],
+  structureTypes: formData.structureTypes || [],
   methodOfBoring: formData.methodOfBoring || '',
   rlValuesNote: formData.rlValuesNote || '',
   labTestResults: formData.labTestResults || [],
@@ -398,7 +419,93 @@ const addTextBlockPage = (pages, title, content) => {
  *   c (cohesion) = 0 (granular soil, SPT-based)
  *   Groundwater table assumed deep (no GWT correction applied here).
  */
-export const computeSbcSummaryRows = (sbcDetails, boreholeLogs) => {
+const formatDimNumber = (val) => {
+  const rounded = Math.round(val * 100) / 100;
+  if (Math.abs(rounded * 10 - Math.round(rounded * 10)) < 1e-6) {
+    return rounded.toFixed(1);
+  }
+  return rounded.toFixed(2).replace(/0$/, '');
+};
+
+const formatDepthNumber = (val) => {
+  const rounded = Math.round(val * 100) / 100;
+  if (Math.abs(rounded * 10 - Math.round(rounded * 10)) < 1e-6) {
+    return rounded.toFixed(1);
+  }
+  return rounded.toFixed(2);
+};
+
+export const extractSbcDimensions = (entry = {}) => {
+  const parsePos = (v) => {
+    if (v === null || v === undefined || v === '' || v === '-') return null;
+    const n = parseFloat(v);
+    return !isNaN(n) && n > 0 ? n : null;
+  };
+  const bRaw = parsePos(entry.sbcB) ?? parsePos(entry.widthB) ?? parsePos(entry.width);
+  const lRaw = parsePos(entry.sbcL) ?? parsePos(entry.lengthL) ?? parsePos(entry.footingLength);
+  const shape = String(entry.sbcShape || entry.shapeOfFooting || '')
+    .trim()
+    .toLowerCase();
+
+  let bVal;
+  let lVal;
+  if (bRaw !== null) {
+    bVal = bRaw;
+    if (shape === 'square' || shape === 'circle') {
+      lVal = bRaw;
+    } else if (shape === 'strip') {
+      lVal = lRaw !== null ? lRaw : 100 * bRaw;
+    } else {
+      lVal = lRaw !== null ? lRaw : bRaw;
+    }
+  } else if (lRaw !== null) {
+    bVal = lRaw;
+    lVal = lRaw;
+  } else {
+    bVal = 2.0;
+    lVal = 2.0;
+  }
+
+  const roundedL = Math.round(lVal * 100) / 100;
+  const roundedB = Math.round(bVal * 100) / 100;
+  return {
+    L: roundedL,
+    B: roundedB,
+    dimKey: `${roundedL.toFixed(2)}x${roundedB.toFixed(2)}`,
+    dimLabel: `${formatDimNumber(roundedL)} m × ${formatDimNumber(roundedB)} m`,
+  };
+};
+
+export const isRockSbcEntry = (entry = {}, strataStr = '') => {
+  const ft = String(entry.foundationType || '')
+    .trim()
+    .toLowerCase();
+  if (ft === 'rock') return true;
+  if (ft === 'soil') return false;
+
+  const hasVal = (k) => entry[k] !== null && entry[k] !== undefined && entry[k] !== '' && entry[k] !== '-';
+  const rockKeys = ['rockType', 'rockTypeNj', 'qc', 'pli', 'rmrUCS', 'coreLength', 'depthTop', 'depthBottom'];
+  const soilKeys = ['sbcB', 'sbcL', 'sbcD', 'sbcN', 'sbcPhi', 'sbcC', 'sbcShape'];
+  if (rockKeys.some(hasVal) && !soilKeys.some(hasVal)) return true;
+
+  const sLow = String(strataStr || '')
+    .trim()
+    .toLowerCase();
+  if (sLow.includes('rock') && !sLow.includes('sdwr') && !sLow.includes('disintegrated')) {
+    const hasN = hasVal('sbcN') || hasVal('fieldNValue');
+    const hasQa = hasVal('computedQa') || hasVal('allowableBearingCapacity');
+    if (!hasN && !hasQa) return true;
+  }
+  return false;
+};
+
+export const computeSbcSummaryRows = (
+  sbcDetails,
+  boreholeLogs,
+  structureTypes = [],
+  locations = [],
+  rlValuesNote = ''
+) => {
   if (!sbcDetails || !sbcDetails.length) return { format: 'empty', rows: [] };
 
   if (sbcDetails[0] && !Array.isArray(sbcDetails[0])) {
@@ -409,7 +516,7 @@ export const computeSbcSummaryRows = (sbcDetails, boreholeLogs) => {
   const strataAtDepth = (bhIdx, depth) => {
     const logs = (boreholeLogs || [])[bhIdx] || [];
     if (!logs.length || depth <= 0) return null;
-    // Find the layer that contains depth (fromDepth <= depth <= toDepth)
+    // Find the layer that contains depth (fromDepth < depth <= toDepth)
     const layer = logs.find((row) => {
       const from = parseFloat(row.fromDepth ?? 0);
       const to = parseFloat(row.toDepth ?? row.depth);
@@ -427,45 +534,93 @@ export const computeSbcSummaryRows = (sbcDetails, boreholeLogs) => {
   (sbcDetails || []).forEach((levelRows, bhIdx) => {
     const bhLabel = `BH-${String(bhIdx + 1).padStart(2, '0')}`;
 
+    const bhStructVal = String(structureTypes?.[bhIdx] ?? '').trim();
+    const bhLocVal = String(locations?.[bhIdx] ?? '').trim();
+    let defaultStructure = '';
+    if (bhStructVal && bhLocVal) {
+      defaultStructure =
+        bhLocVal.toLowerCase() === bhStructVal.toLowerCase()
+          ? bhStructVal
+          : `${bhStructVal} / ${bhLocVal}`;
+    } else {
+      defaultStructure = bhStructVal || bhLocVal;
+    }
+
+    // Resolve borehole default RL (if entered on the first row)
+    let defaultBhRL = NaN;
+    for (const rawEntry of levelRows || []) {
+      const parsed = parseFloat(rawEntry?.boreholeRL ?? rawEntry?.groundLevelRL);
+      if (!isNaN(parsed)) {
+        defaultBhRL = parsed;
+        break;
+      }
+    }
+
     (levelRows || []).filter(rowHasData).forEach((entry, entryIndex) => {
-      // ── Dimensions & shape ──────────────────────────────────────────────
-      // The form stores values under sbcB/sbcL/sbcD/sbcShape/sbcN.
-      // Fall back to the legacy field names for old data.
-      const B = parseFloat(entry.sbcB ?? entry.width) || 1.5;
-      const L = parseFloat(entry.sbcL ?? entry.footingLength) || B;
-      const Df = parseFloat(entry.sbcD ?? entry.depthFromGL) || 0;
-      const shape = entry.sbcShape || entry.shapeOfFooting || 'Rectangle';
-      const N_corr =
-        entry.computedNR != null
-          ? Number(entry.computedNR).toFixed(2)
-          : parseFloat(entry.sbcN ?? entry.fieldNValue) || 1;
+      const Df = parseFloat(entry.sbcD ?? entry.df ?? entry.depthFromGL ?? entry.depth ?? entry.depthTop) || 0;
+      const strataFromLog = strataAtDepth(bhIdx, Df);
+      let strata = entry.strata || strataFromLog || '';
+      const isRock = isRockSbcEntry(entry, strata);
+      if (isRock && (!strata || strata.toLowerCase() === 'soil')) {
+        strata = entry.rockType || 'Rock';
+      }
+      if (!strata) strata = '-';
 
-      // ── Use pre-computed values saved by GeotechSoilSbcDetails ────────────
-      const sbc_shear = entry.computedQs != null ? Math.round(Number(entry.computedQs)) : null;
+      const { L, B, dimKey, dimLabel } = extractSbcDimensions(entry);
+      const shape = entry.sbcShape || entry.shapeOfFooting || (isRock ? 'Square' : 'Rectangle');
+      const allowSettlementMm =
+        String(entry.sbcFootingType || '').trim().toLowerCase() === 'raft' ? 50 : 25;
 
-      const qa_settlement = entry.computedQa != null ? Math.round(Number(entry.computedQa)) : null;
+      const rawN = entry.sbcN ?? entry.fieldNValue;
+      const N_display =
+        rawN !== null && rawN !== undefined && rawN !== ''
+          ? !isNaN(parseFloat(rawN))
+            ? Math.round(parseFloat(rawN))
+            : rawN
+          : entry.computedNR != null
+            ? Number(entry.computedNR).toFixed(2)
+            : 50;
 
-      const recommended =
-        entry.computedRecommendedSbc != null
-          ? Math.round(Number(entry.computedRecommendedSbc) / 5) * 5
-          : sbc_shear != null && qa_settlement != null
-            ? Math.round(Math.min(sbc_shear, qa_settlement) / 5) * 5
+      // ── Use pre-computed values saved by GeotechSoilSbcDetails / GeotechRockSbcDetails ──
+      const sbc_shear =
+        entry.computedQs != null && entry.computedQs !== ''
+          ? Number(entry.computedQs).toFixed(1)
+          : entry.sbc != null && entry.sbc !== ''
+            ? Number(entry.sbc).toFixed(1)
             : null;
 
-      // ── Foundation RL ────────────────────────────────────────────────────
-      // boreholeRL is stored on the SBC entry (set from the bore log sheet).
-      // Foundation RL = Borehole RL - Foundation Depth (Df)
-      const boreholeRL = parseFloat(entry.boreholeRL ?? entry.groundLevelRL);
-      const foundationRL = !isNaN(boreholeRL) && Df > 0 ? boreholeRL - Df : null;
+      const qa_settlement =
+        entry.computedQa != null && entry.computedQa !== ''
+          ? Number(entry.computedQa).toFixed(1)
+          : entry.allowableBearingCapacity != null && entry.allowableBearingCapacity !== ''
+            ? Number(entry.allowableBearingCapacity).toFixed(1)
+            : null;
 
-      // ── Strata description ───────────────────────────────────────────────
-      // Look up the soil layer at foundation depth from the borehole log.
-      const strataFromLog = strataAtDepth(bhIdx, Df);
-      const strata = entry.strata || strataFromLog || '-';
+      const recommended =
+        entry.computedRecommendedSbc != null && entry.computedRecommendedSbc !== ''
+          ? Math.round(Number(entry.computedRecommendedSbc) / 5) * 5
+          : isRock
+            ? sbc_shear != null
+              ? Math.round(Number(sbc_shear) / 5) * 5
+              : null
+            : sbc_shear != null && qa_settlement != null
+              ? Math.round(Math.min(Number(sbc_shear), Number(qa_settlement)) / 5) * 5
+              : null;
+
+      // ── Foundation RL ────────────────────────────────────────────────────
+      const entryRL = parseFloat(entry.boreholeRL ?? entry.groundLevelRL);
+      const effectiveRL = !isNaN(entryRL)
+        ? entryRL
+        : !isNaN(defaultBhRL)
+          ? defaultBhRL
+          : rlValuesNote !== 'R.L. Values are provided as furnished by the client.'
+            ? 100
+            : NaN;
+      const foundationRL = !isNaN(effectiveRL) && Df > 0 ? effectiveRL - Df : null;
 
       // ── Structure / Location ─────────────────────────────────────────────
-      // The SBC form has no dedicated structure field; use any available label.
-      const structure = entry.structure || entry.sbcStructure || entry.sbcLocation || '';
+      const structure =
+        entry.structure || entry.sbcStructure || entry.sbcLocation || defaultStructure || '';
 
       rows.push({
         sNo: sNo++,
@@ -474,16 +629,21 @@ export const computeSbcSummaryRows = (sbcDetails, boreholeLogs) => {
         bhLabel,
         bhIdx,
         entryIndex,
-        depthFromGL: Df > 0 ? Df.toFixed(1) : '-',
+        isRock,
+        depthNum: Df,
+        depthFromGL: Df > 0 ? formatDepthNumber(Df) : '-',
         foundationRL: foundationRL !== null ? foundationRL.toFixed(3) : '-',
         strata,
-        nCorr: `N=${N_corr}`,
+        nCorr: isRock ? '-' : `N=${N_display}`,
         sbcShear: sbc_shear ?? '-',
-        qaSettlement: qa_settlement ?? '-',
+        qaSettlement: isRock ? '-' : (qa_settlement ?? '-'),
         recommended: recommended ?? '-',
         width: B,
         footingLength: L,
+        dimKey,
+        dimLabel,
         shapeOfFooting: shape,
+        allowSettlementMm,
       });
     });
   });
@@ -631,7 +791,13 @@ export const buildReportPages = (formData) => {
   }
 
   // SBC Summary page — computed from sbcDetails input
-  const sbcSummaryResult = computeSbcSummaryRows(data.sbcDetails, data.boreholeLogs);
+  const sbcSummaryResult = computeSbcSummaryRows(
+    data.sbcDetails,
+    data.boreholeLogs,
+    data.structureTypes,
+    data.locations,
+    data.rlValuesNote
+  );
   if (sbcSummaryResult.rows && sbcSummaryResult.rows.length > 0) {
     pages.push({
       isFirstPage: false,

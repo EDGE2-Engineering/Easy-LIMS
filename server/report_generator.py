@@ -9,6 +9,7 @@ and lab tests are dynamically rendered from input data.
 
 import base64
 import io
+import json
 import math
 import os
 import re
@@ -61,9 +62,8 @@ USABLE_L_WIDTH = L_WIDTH - 2 * MARGIN  # 769.89 pt
 COMPANY_LEGAL_NAME = "EDGE2 ENGINEERING SOLUTIONS INDIA PRIVATE LIMITED"
 COMPANY_NAME = "Edge2 Engineering Solutions India Pvt. Ltd."
 COMPANY_SERVICES = (
-    "Geo-Technical Investigation, Construction & Highway Material Testing Laboratory, "
-    "Structural Health Assessment / Stability, Non-Destructive Testing (NDT), Restoration & "
-    "Rehabilitation, Project Management Consultancy & Third-Party Inspection."
+    "Soil Testing (Geotechnical Investigation), Construction & Highway Material Testing "
+    "(Physical & Chemical), Non-Destructive Testing (NDT) & Third party Inspection."
 )
 COMPANY_ADDRESS = (
     "“Shivaganga Arcade”, B35/130,6th Cross, 6th Block, Vishweshwaraiah Layout, "
@@ -389,6 +389,16 @@ def get_styles():
             spaceBefore=6,
             spaceAfter=2,
         ),
+        "TableSubHeading": ParagraphStyle(
+            "TableSubHeading",
+            parent=ss["Normal"],
+            fontName="Times-Bold",
+            fontSize=9.5,
+            leading=13,
+            textColor=BORDER_BLACK,
+            spaceBefore=6,
+            spaceAfter=4,
+        ),
         "BodyJustified": ParagraphStyle(
             "BodyJustified",
             parent=ss["Normal"],
@@ -491,21 +501,21 @@ def get_styles():
 
 
 def format_report_date(date_val: Any, fallback_today: bool = True) -> str:
-    """Formats any supported date value strictly as dd-mm-yyyy (e.g. 20-12-2026)."""
+    """Formats any supported date value strictly as dd/mm/yyyy (e.g. 20/12/2026)."""
     if not date_val:
-        return datetime.now().strftime("%d-%m-%Y") if fallback_today else "-"
+        return datetime.now().strftime("%d/%m/%Y") if fallback_today else "-"
 
     if isinstance(date_val, datetime):
-        return date_val.strftime("%d-%m-%Y")
+        return date_val.strftime("%d/%m/%Y")
 
     s = str(date_val).strip()
     if not s:
-        return datetime.now().strftime("%d-%m-%Y") if fallback_today else "-"
+        return datetime.now().strftime("%d/%m/%Y") if fallback_today else "-"
 
     iso_part = s.replace("Z", "+00:00").split("T")[0].split(" ")[0].strip()
     try:
         dt = datetime.fromisoformat(iso_part)
-        return dt.strftime("%d-%m-%Y")
+        return dt.strftime("%d/%m/%Y")
     except Exception:
         pass
 
@@ -516,6 +526,8 @@ def format_report_date(date_val: Any, fallback_today: bool = True) -> str:
         "%Y/%m/%d",
         "%d-%m-%y",
         "%d/%m/%y",
+        "%d.%m.%Y",
+        "%d.%m.%y",
         "%d %b %Y",
         "%d %B %Y",
         "%b %d, %Y",
@@ -523,7 +535,7 @@ def format_report_date(date_val: Any, fallback_today: bool = True) -> str:
     ):
         for candidate in (iso_part, s):
             try:
-                return datetime.strptime(candidate, fmt).strftime("%d-%m-%Y")
+                return datetime.strptime(candidate, fmt).strftime("%d/%m/%Y")
             except ValueError:
                 continue
 
@@ -921,7 +933,63 @@ def _compute_is8009_if(d_val: float, l_val: float, b_val: float) -> Optional[flo
     return if_lo + t * (if_hi - if_lo)
 
 
-def compute_soil_sbc_sample(sample_sbc: Dict[str, Any]) -> Dict[str, Any]:
+def _parse_overburden_points(overburden_rows: Any) -> List[tuple]:
+    """Parses overburden_correction_data rows into sorted (pressure, correction) tuples."""
+    if not overburden_rows:
+        return []
+    rows = overburden_rows
+    if isinstance(rows, str):
+        try:
+            rows = json.loads(rows)
+        except Exception:
+            return []
+    if not isinstance(rows, list):
+        return []
+    pts = []
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        p = _parse_float(r.get("pressure"))
+        c = _parse_float(r.get("correction"))
+        if p is not None and c is not None:
+            pts.append((p, c))
+    pts.sort(key=lambda item: item[0])
+    return pts
+
+
+def _parse_bcf_rows(bcf_rows: Any) -> List[tuple]:
+    """Parses bearing_capacity_factors_data rows into sorted (phi, nc, nq, ng) tuples."""
+    if not bcf_rows:
+        return list(_IS6403_BCF_ROWS)
+    rows = bcf_rows
+    if isinstance(rows, str):
+        try:
+            rows = json.loads(rows)
+        except Exception:
+            return list(_IS6403_BCF_ROWS)
+    if not isinstance(rows, list):
+        return list(_IS6403_BCF_ROWS)
+    parsed = []
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        phi = _parse_float(r.get("phi"))
+        nc = _parse_float(r.get("nc"))
+        nq = _parse_float(r.get("nq"))
+        ng = _parse_float(r.get("ngamma") if r.get("ngamma") not in (None, "") else r.get("ng"))
+        if phi is not None and nc is not None and nq is not None and ng is not None:
+            parsed.append((phi, nc, nq, ng))
+    if len(parsed) < 2:
+        return list(_IS6403_BCF_ROWS)
+    parsed.sort(key=lambda item: item[0])
+    return parsed
+
+
+def compute_soil_sbc_sample(
+    sample_sbc: Dict[str, Any],
+    overburden_rows: Any = None,
+    bcf_rows: Any = None,
+) -> Dict[str, Any]:
     """Computes IS 6403:1981 & IS 8009-1 soil SBC values dynamically from sample_sbc inputs."""
     sbc = sample_sbc if isinstance(sample_sbc, dict) else {}
 
@@ -942,10 +1010,6 @@ def compute_soil_sbc_sample(sample_sbc: Dict[str, Any]) -> Dict[str, Any]:
     ds_val = _parse_float(sbc.get("sbcDs")) or 0.0
     gamma_val = _parse_float(sbc.get("sbcGamma"))
     n_val = _parse_float(sbc.get("sbcN") if sbc.get("sbcN") not in (None, "") else sbc.get("fieldNValue"))
-    nr_val = _parse_float(sbc.get("computedNR"))
-    if nr_val is None and n_val is not None:
-        corr_type = str(sbc.get("sbcCorrectionType") or "none").strip().lower()
-        nr_val = (n_val + 15.0) / 2.0 if corr_type == "dilatency" else n_val
     phi_val = _parse_float(sbc.get("sbcPhi"))
     c_val = _parse_float(sbc.get("sbcC"))
     alpha_val = _parse_float(sbc.get("sbcAlpha"))
@@ -957,12 +1021,27 @@ def compute_soil_sbc_sample(sample_sbc: Dict[str, Any]) -> Dict[str, Any]:
     df_val = max(0.0, d_val - ds_val) if d_val is not None else None
     q_val = gamma_sub * df_val if (gamma_sub is not None and df_val is not None) else None
 
+    nr_val = _parse_float(sbc.get("computedNR"))
+    if nr_val is None and n_val is not None:
+        corr_type = str(sbc.get("sbcCorrectionType") or "none").strip().lower()
+        ob_pts = _parse_overburden_points(overburden_rows)
+        cf_val = _interp_pts(ob_pts, q_val) if (q_val is not None and len(ob_pts) >= 2) else None
+        if corr_type == "overburden":
+            nr_val = (n_val * cf_val) if cf_val is not None else n_val
+        elif corr_type == "dilatency":
+            nr_val = (n_val + 15.0) / 2.0
+        elif corr_type == "both":
+            nr_val = ((n_val * cf_val + 15.0) / 2.0) if cf_val is not None else (n_val + 15.0) / 2.0
+        else:
+            nr_val = n_val
+
     stored_w = _parse_float(sbc.get("computedWPrime") if sbc.get("computedWPrime") not in (None, "") else sbc.get("sbcWPrime"))
     w_prime = stored_w if stored_w is not None else ((0.75 if q_val > 200.0 else 0.5) if q_val is not None else None)
 
-    nc_pts = [(r[0], r[1]) for r in _IS6403_BCF_ROWS]
-    nq_pts = [(r[0], r[2]) for r in _IS6403_BCF_ROWS]
-    ng_pts = [(r[0], r[3]) for r in _IS6403_BCF_ROWS]
+    bcf_table = _parse_bcf_rows(bcf_rows)
+    nc_pts = [(r[0], r[1]) for r in bcf_table]
+    nq_pts = [(r[0], r[2]) for r in bcf_table]
+    ng_pts = [(r[0], r[3]) for r in bcf_table]
 
     phi_prime = math.degrees(math.atan(0.67 * math.tan(math.radians(phi_val)))) if phi_val is not None else None
     nc = _interp_pts(nc_pts, phi_val) if phi_val is not None else None
@@ -1035,6 +1114,17 @@ def compute_soil_sbc_sample(sample_sbc: Dict[str, Any]) -> Dict[str, Any]:
     d_over_sqrt_lb = (d_val / math.sqrt(l_val * b_val)) if (d_val is not None and l_val is not None and b_val is not None and l_val * b_val > 0) else None
     l_over_b = (l_val / b_val) if (l_val is not None and b_val is not None and b_val > 0) else None
 
+    # Cross-reference all LIMS-computed parameters when stored by GeotechSoilSbcDetails
+    lims_p = sbc.get("computedSampleParams") if isinstance(sbc.get("computedSampleParams"), dict) else {}
+
+    def _pref(key: str, fallback: Optional[float]) -> Optional[float]:
+        v = _parse_float(lims_p.get(key))
+        return v if v is not None else fallback
+
+    lims_regime = str(lims_p.get("regime") or "").strip().lower()
+    if lims_regime in ("local", "intermediate", "general"):
+        regime = lims_regime
+
     return {
         "b": b_val,
         "l": l_val,
@@ -1044,41 +1134,41 @@ def compute_soil_sbc_sample(sample_sbc: Dict[str, Any]) -> Dict[str, Any]:
         "footing_type": footing_type,
         "allow_s_mm": allow_s_mm,
         "gamma": gamma_val,
-        "gamma_sub": gamma_sub,
-        "q": q_val,
-        "w_prime": w_prime,
+        "gamma_sub": _pref("gammaSub", gamma_sub),
+        "q": _pref("q", q_val),
+        "w_prime": _pref("wPrime", w_prime),
         "n": n_val,
         "nr": nr_val,
         "phi": phi_val,
-        "phi_prime": phi_prime,
+        "phi_prime": _pref("phiPrime", phi_prime),
         "c": c_val,
         "alpha": alpha_val,
         "fos": fos_val,
         "regime": regime,
-        "nc": nc,
-        "nq": nq,
-        "ng": ng,
-        "nc_p": nc_p,
-        "nq_p": nq_p,
-        "ng_p": ng_p,
-        "sc": sc,
-        "sq": sq,
-        "sg": sg,
-        "dc": dc,
-        "dq": dq_dg,
-        "dg": dq_dg,
-        "ic": ic,
-        "iq": iq,
-        "ig": ig,
+        "nc": _pref("nc", nc),
+        "nq": _pref("nq", nq),
+        "ng": _pref("ng", ng),
+        "nc_p": _pref("nc_p", nc_p),
+        "nq_p": _pref("nq_p", nq_p),
+        "ng_p": _pref("ng_p", ng_p),
+        "sc": _pref("sc", sc),
+        "sq": _pref("sq", sq),
+        "sg": _pref("sg", sg),
+        "dc": _pref("dc", dc),
+        "dq": _pref("dq", dq_dg),
+        "dg": _pref("dg", dq_dg),
+        "ic": _pref("ic", ic),
+        "iq": _pref("iq", iq),
+        "ig": _pref("ig", ig),
         "qd": qd_val,
         "qs": qs_val,
-        "sf": sf_val,
-        "if_val": if_val,
-        "rigidity": rigidity,
-        "si_mm": si_mm,
+        "sf": _pref("sf", sf_val),
+        "if_val": _pref("ifVal", if_val),
+        "rigidity": _pref("rigidity", rigidity),
+        "si_mm": _pref("siMm", si_mm),
         "qa": qa_val,
-        "d_over_sqrt_lb": d_over_sqrt_lb,
-        "l_over_b": l_over_b,
+        "d_over_sqrt_lb": _pref("dOverSqrtLB", d_over_sqrt_lb),
+        "l_over_b": _pref("lOverB", l_over_b),
     }
 
 
@@ -1170,6 +1260,16 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
     gwt_values = form_data.get("gwtValues") or form_data.get("gwts") or []
     bh_locations = form_data.get("locations") or []
     bh_structure_types = form_data.get("structureTypes") or []
+    overburden_correction_rows = (
+        form_data.get("overburdenCorrectionData")
+        or form_data.get("overburden_correction_data")
+        or []
+    )
+    bcf_setting_rows = (
+        form_data.get("bearingCapacityFactorsData")
+        or form_data.get("bearing_capacity_factors_data")
+        or []
+    )
 
     def get_bh_start_date(idx: int) -> str:
         if idx < len(start_dates) and start_dates[idx] not in (None, ""):
@@ -1376,7 +1476,27 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
             dep_val = 3.0
 
         depth_str = f"{dep_val:.2f}"
-        struc_cell = Paragraph(f"{project_name} / {location_short}", styles["TableCellCenter"]) if i == 0 else ""
+        bh_struct_val = (
+            str(bh_structure_types[i]).strip()
+            if i < len(bh_structure_types) and bh_structure_types[i] not in (None, "")
+            else ""
+        )
+        bh_loc_val = (
+            str(bh_locations[i]).strip()
+            if i < len(bh_locations) and bh_locations[i] not in (None, "")
+            else ""
+        )
+        if bh_struct_val and bh_loc_val:
+            struc_label = (
+                escape(bh_struct_val)
+                if bh_loc_val.lower() == bh_struct_val.lower()
+                else f"{escape(bh_struct_val)} / {escape(bh_loc_val)}"
+            )
+        elif bh_struct_val or bh_loc_val:
+            struc_label = escape(bh_struct_val or bh_loc_val)
+        else:
+            struc_label = f"{escape(project_name)} / {escape(location_short)}"
+        struc_cell = Paragraph(struc_label, styles["TableCellCenter"])
         lat_val = str(latitudes[i]) if i < len(latitudes) and latitudes[i] not in (None, "") else "-"
         lon_val = str(longitudes[i]) if i < len(longitudes) and longitudes[i] not in (None, "") else "-"
 
@@ -1409,8 +1529,6 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
         ("TOPPADDING", (0, 0), (-1, -1), 3),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
     ]
-    if num_boreholes > 1:
-        t_bh_summary_style.append(("SPAN", (2, 2), (2, 2 + num_boreholes - 1)))
     t_bh_summary.setStyle(TableStyle(t_bh_summary_style))
     story.append(t_bh_summary)
     story.append(Paragraph("<font size=7 color='#4b5563'><i>* Borehole R.L values are assumed as 100.000 m.</i></font>", styles["BodyJustified"]))
@@ -1830,49 +1948,91 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
     story.append(
         Paragraph(
             f"&gt; This design report has been prepared to assess the ground conditions for its suitability for "
-            f"“<b>{project_name} at {location}</b>”. Based on the evaluation of ground conditions, the following technical recommendations have been arrived.",
+            f"“<b>{escape(project_name)} at {escape(location)}</b>”. Based on the evaluation of ground conditions, the following technical recommendations have been arrived.",
             styles["BodyJustified"],
         )
     )
     story.append(Spacer(1, 4))
     story.append(Paragraph("6.1 Foundation Type: Isolated (Open) Foundation", styles["SubSectionHeading"]))
-    story.append(Paragraph("<b>Foundation Dimensions (L x B): 2.0 m &times; 2.0 m</b>", styles["BodyJustified"]))
-    story.append(Spacer(1, 4))
 
-    # Detect allowable settlement (25 mm isolated, 50 mm raft) from SBC entries
-    allow_settlement_mm = 25
-    for bh_item in sbc_details:
-        entries_iter = bh_item if isinstance(bh_item, list) else [bh_item]
-        for entry in entries_iter:
-            if isinstance(entry, dict) and str(entry.get("sbcFootingType") or "").lower() == "raft":
-                allow_settlement_mm = 50
+    def _fmt_dim_num(val: float) -> str:
+        rounded = round(val, 2)
+        if abs(rounded * 10 - round(rounded * 10)) < 1e-6:
+            return f"{rounded:.1f}"
+        return f"{rounded:.2f}".rstrip("0")
+
+    def _fmt_depth_num(val: float) -> str:
+        rounded = round(val, 2)
+        if abs(rounded * 10 - round(rounded * 10)) < 1e-6:
+            return f"{rounded:.1f}"
+        return f"{rounded:.2f}"
+
+    def _extract_sbc_dims(entry: Dict[str, Any]) -> tuple:
+        b_val = None
+        for k in ("sbcB", "widthB", "width"):
+            v = _parse_float(entry.get(k))
+            if v is not None and v > 0:
+                b_val = v
                 break
-        if allow_settlement_mm == 50:
-            break
+        l_raw = None
+        for k in ("sbcL", "lengthL", "footingLength"):
+            v = _parse_float(entry.get(k))
+            if v is not None and v > 0:
+                l_raw = v
+                break
+        shape = str(entry.get("sbcShape") or entry.get("shapeOfFooting") or "").strip().lower()
+        if b_val is not None:
+            if shape in ("square", "circle"):
+                l_val = b_val
+            elif shape == "strip":
+                l_val = l_raw if l_raw is not None else 100.0 * b_val
+            else:
+                l_val = l_raw if l_raw is not None else b_val
+        elif l_raw is not None:
+            b_val = l_raw
+            l_val = l_raw
+        else:
+            b_val = 2.0
+            l_val = 2.0
+        return (round(l_val, 2), round(b_val, 2))
 
-    sbc_headers = [
-        Paragraph("<b>S. No</b>", styles["TableHeaderCenter"]),
-        Paragraph("<b>Type of Structure/<br/>Location</b>", styles["TableHeaderCenter"]),
-        Paragraph("<b>Borehole<br/>No.</b>", styles["TableHeaderCenter"]),
-        Paragraph("<b>Foundation Depth<br/>(from E.G.L.) (m)</b>", styles["TableHeaderCenter"]),
-        Paragraph("<b>Foundation R.L.<br/>(from E.G.L.) (m)</b>", styles["TableHeaderCenter"]),
-        Paragraph("<b>Strata Description</b>", styles["TableHeaderCenter"]),
-        Paragraph("<b>Considered SPT-N<br/>Value</b>", styles["TableHeaderCenter"]),
-        Paragraph("<b>SBC (kN/m&sup2;)<br/>(Shear Criteria)</b>", styles["TableHeaderCenter"]),
-        Paragraph(f"<b>Allowable Bearing<br/>Capacity (kN/m&sup2;)<br/>for {allow_settlement_mm} mm settlement</b>", styles["TableHeaderCenter"]),
-        Paragraph("<b>Recommended<br/>SBC for Design<br/>(kN/m&sup2;)</b>", styles["TableHeaderCenter"]),
-    ]
+    def _is_rock_sbc_entry(entry: Dict[str, Any], strata_str: str = "") -> bool:
+        ft = str(entry.get("foundationType") or "").strip().lower()
+        if ft == "rock":
+            return True
+        if ft == "soil":
+            return False
+        rock_keys = ("rockType", "rockTypeNj", "qc", "pli", "rmrUCS", "coreLength", "depthTop", "depthBottom")
+        soil_keys = ("sbcB", "sbcL", "sbcD", "sbcN", "sbcPhi", "sbcC", "sbcShape")
+        has_rock_keys = any(entry.get(k) not in (None, "", "-") for k in rock_keys)
+        has_soil_keys = any(entry.get(k) not in (None, "", "-") for k in soil_keys)
+        if has_rock_keys and not has_soil_keys:
+            return True
+        s_low = str(strata_str or "").strip().lower()
+        if "rock" in s_low and "sdwr" not in s_low and "disintegrated" not in s_low:
+            has_n = entry.get("sbcN") not in (None, "", "-") or entry.get("fieldNValue") not in (None, "", "-")
+            has_qa = entry.get("computedQa") not in (None, "", "-") or entry.get("allowableBearingCapacity") not in (None, "", "-")
+            if not has_n and not has_qa:
+                return True
+        return False
 
-    sbc_rows = [sbc_headers]
-    t_sbc_spans = []
+    def _compute_rock_sbc_fallback(entry: Dict[str, Any]) -> tuple:
+        use_pli = bool(entry.get("usePli"))
+        qc_val = (
+            22.0 * (_parse_float(entry.get("pli")) or 0.0)
+            if use_pli
+            else (_parse_float(entry.get("qc")) or 0.0)
+        )
+        if qc_val <= 0:
+            return (None, None)
+        nj = _parse_float(entry.get("rockTypeNj")) or 0.4
+        cw = _parse_float(entry.get("cw")) or 0.5
+        cj = _parse_float(entry.get("cj")) or 0.5
+        qs_knm2 = qc_val * nj * cw * cj * 1000.0
+        design_sbp = math.floor((qs_knm2 * 0.85) / 10.0) * 10.0
+        return (design_sbp, design_sbp)
 
-    current_table_row = 1
-    s_no_counter = 1
-
-    for bh_idx in range(num_boreholes):
-        bh_label = f"BH-{str(bh_idx + 1).zfill(2)}"
-        bh_log = borehole_logs[bh_idx] if bh_idx < len(borehole_logs) else []
-
+    def _get_bh_structure_desc(bh_idx: int, entry: Optional[Dict[str, Any]] = None) -> str:
         bh_struct_val = (
             str(bh_structure_types[bh_idx]).strip()
             if bh_idx < len(bh_structure_types) and bh_structure_types[bh_idx] not in (None, "")
@@ -1883,15 +2043,31 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
             if bh_idx < len(bh_locations) and bh_locations[bh_idx] not in (None, "")
             else ""
         )
+        if not bh_struct_val and isinstance(entry, dict):
+            bh_struct_val = str(entry.get("structure") or entry.get("sbcStructure") or "").strip()
+        if not bh_loc_val and isinstance(entry, dict):
+            bh_loc_val = str(entry.get("chainage") or entry.get("sbcLocation") or "").strip()
         if bh_struct_val and bh_loc_val:
-            structure_desc = (
-                bh_struct_val
+            return (
+                escape(bh_struct_val)
                 if bh_loc_val.lower() == bh_struct_val.lower()
-                else f"{bh_struct_val}<br/>{bh_loc_val}"
+                else f"{escape(bh_struct_val)}<br/>{escape(bh_loc_val)}"
             )
-        else:
-            structure_desc = bh_struct_val or bh_loc_val
+        return escape(bh_struct_val or bh_loc_val)
 
+    valid_entry_keys = (
+        "sbcD", "df", "depthFromGL", "depth", "depthTop",
+        "computedQs", "computedQa", "computedRecommendedSbc",
+        "sbc", "qc", "pli", "sbcB", "widthB", "width",
+    )
+
+    # Collect all valid SBC entries across boreholes, grouped by (is_rock, L, B)
+    # group_map[(is_rock, l_val, b_val)][bh_idx] = [entry_record, ...]
+    group_map: Dict[tuple, Dict[int, List[Dict[str, Any]]]] = {}
+    any_valid_sbc_entry = False
+
+    for bh_idx in range(num_boreholes):
+        bh_log = borehole_logs[bh_idx] if bh_idx < len(borehole_logs) else []
         bh_sbc_list = []
         if bh_idx < len(sbc_details):
             item = sbc_details[bh_idx]
@@ -1900,128 +2076,318 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
             elif isinstance(item, dict):
                 bh_sbc_list = [item]
 
+        # Resolve Borehole R.L. (first valid boreholeRL on this borehole, else 100.0)
+        bh_rl_default = 100.0
+        for raw_e in bh_sbc_list:
+            if isinstance(raw_e, dict):
+                parsed_rl = _parse_float(raw_e.get("boreholeRL") or raw_e.get("groundLevelRL"))
+                if parsed_rl is not None:
+                    bh_rl_default = parsed_rl
+                    break
+
         valid_entries = [
             e for e in bh_sbc_list
-            if isinstance(e, dict) and any(
-                e.get(k) not in (None, "", "-")
-                for k in ["sbcD", "depthFromGL", "depth", "computedQs", "computedRecommendedSbc", "sbc"]
-            )
+            if isinstance(e, dict) and any(e.get(k) not in (None, "", "-") for k in valid_entry_keys)
         ]
 
-        if not valid_entries:
-            valid_entries = [
-                {"sbcD": "2.5", "sbcN": "50"},
-                {"sbcD": "3.0", "sbcN": "50"},
-            ]
-        else:
-            try:
-                valid_entries.sort(key=lambda x: float(x.get("sbcD") or x.get("depthFromGL") or x.get("depth") or 0.0))
-            except Exception:
-                pass
-
-        bh_start_row = current_table_row
-
-        for e_idx, e in enumerate(valid_entries):
-            df_val = None
-            for k in ["sbcD", "depthFromGL", "depth"]:
-                if e.get(k) not in (None, "", "-"):
-                    try:
-                        df_val = float(e[k])
+        if valid_entries:
+            any_valid_sbc_entry = True
+            for e_idx, e in enumerate(valid_entries):
+                df_val = None
+                for k in ("sbcD", "df", "depthFromGL", "depth", "depthTop"):
+                    v = _parse_float(e.get(k))
+                    if v is not None:
+                        df_val = v
                         break
-                    except (ValueError, TypeError):
-                        pass
-            if df_val is None:
-                df_val = 2.0 + e_idx * 0.5
+                if df_val is None:
+                    df_val = 2.0 + e_idx * 0.5
 
-            df_str = f"{df_val:.2f}"
-            rl_str = f"{100.0 - df_val:.3f}"
-            strata_str = e.get("strata") or get_strata_at_depth(bh_log, df_val)
+                entry_rl = _parse_float(e.get("boreholeRL") or e.get("groundLevelRL"))
+                bh_rl = entry_rl if entry_rl is not None else bh_rl_default
 
-            n_val = e.get("sbcN") or e.get("fieldNValue") or "50"
-            try:
-                n_str = f"N={int(round(float(n_val)))}"
-            except Exception:
-                n_str = f"N={n_val}"
+                strata_raw = e.get("strata") or get_strata_at_depth(bh_log, df_val)
+                is_rock = _is_rock_sbc_entry(e, strata_raw)
+                if is_rock and (not strata_raw or strata_raw.strip().lower() == "soil"):
+                    strata_raw = e.get("rockType") or "Rock"
 
-            qs_val = e.get("computedQs") or e.get("sbc")
-            if qs_val not in (None, "", "-"):
-                try:
-                    qs_str = f"{float(qs_val):.1f}"
-                except (ValueError, TypeError):
-                    qs_str = str(qs_val)
-            else:
-                qs_str = "-"
+                l_val, b_val = _extract_sbc_dims(e)
+                gkey = (is_rock, l_val, b_val)
+                group_map.setdefault(gkey, {}).setdefault(bh_idx, []).append({
+                    "entry": e,
+                    "df_val": df_val,
+                    "bh_rl": bh_rl,
+                    "strata_raw": str(strata_raw or "-").strip(),
+                })
 
-            qa_val = e.get("computedQa") or e.get("allowableBearingCapacity")
-            if qa_val not in (None, "", "-"):
-                try:
-                    qa_str = f"{float(qa_val):.1f}"
-                except (ValueError, TypeError):
-                    qa_str = str(qa_val)
-            else:
-                qa_str = "-"
+    # Fallback placeholder rows if no SBC entries were entered anywhere (draft report)
+    if not any_valid_sbc_entry:
+        fallback_key = (False, 2.0, 2.0)
+        group_map[fallback_key] = {}
+        for bh_idx in range(num_boreholes):
+            bh_log = borehole_logs[bh_idx] if bh_idx < len(borehole_logs) else []
+            group_map[fallback_key][bh_idx] = [
+                {
+                    "entry": {"sbcD": "2.5", "sbcN": "50"},
+                    "df_val": 2.5,
+                    "bh_rl": 100.0,
+                    "strata_raw": get_strata_at_depth(bh_log, 2.5),
+                },
+                {
+                    "entry": {"sbcD": "3.0", "sbcN": "50"},
+                    "df_val": 3.0,
+                    "bh_rl": 100.0,
+                    "strata_raw": get_strata_at_depth(bh_log, 3.0),
+                },
+            ]
 
-            rec_val = e.get("computedRecommendedSbc")
-            if rec_val in (None, "", "-"):
-                try:
-                    if qs_val not in (None, "", "-") and qa_val not in (None, "", "-"):
-                        rec_val = min(float(qs_val), float(qa_val))
-                except Exception:
-                    pass
+    # Order groups: Soil tables first (ascending L, B), then Rock tables (ascending L, B)
+    ordered_group_keys = sorted(group_map.keys(), key=lambda k: (1 if k[0] else 0, k[1], k[2]))
 
-            if rec_val not in (None, "", "-"):
-                try:
-                    rec_str = str(int(math.floor(float(rec_val) / 5.0 + 0.5)) * 5)
-                except (ValueError, TypeError):
-                    rec_str = str(rec_val)
-            else:
-                rec_str = "-"
+    considered_dim_labels: List[str] = []
 
-            s_no_cell = Paragraph(str(s_no_counter), styles["TableCellCenter"]) if e_idx == 0 else ""
-            struc_cell = Paragraph(structure_desc, styles["TableCellCenter"]) if e_idx == 0 else ""
-            bh_name_cell = Paragraph(f"<b>{bh_label}</b>", styles["TableCellCenter"]) if e_idx == 0 else ""
+    for grp_idx, gkey in enumerate(ordered_group_keys):
+        is_rock_group, l_dim, b_dim = gkey
+        dim_label_html = f"{_fmt_dim_num(l_dim)} m &times; {_fmt_dim_num(b_dim)} m"
+        if dim_label_html not in considered_dim_labels:
+            considered_dim_labels.append(dim_label_html)
 
-            sbc_rows.append([
-                s_no_cell,
-                struc_cell,
-                bh_name_cell,
-                Paragraph(df_str, styles["TableCellCenter"]),
-                Paragraph(rl_str, styles["TableCellCenter"]),
-                Paragraph(strata_str, styles["TableCellCenter"]),
-                Paragraph(n_str, styles["TableCellCenter"]),
-                Paragraph(qs_str, styles["TableCellCenter"]),
-                Paragraph(qa_str, styles["TableCellCenter"]),
-                Paragraph(f"<b>{rec_str}</b>", styles["TableCellBoldCenter"]),
-            ])
-            current_table_row += 1
+        if grp_idx > 0:
+            story.append(Spacer(1, 10))
+        story.append(
+            Paragraph(
+                f"<b>Foundation Dimensions (L x B): {dim_label_html}</b>",
+                styles["TableSubHeading"],
+            )
+        )
 
-        bh_end_row = current_table_row - 1
-        if bh_end_row > bh_start_row:
-            t_sbc_spans.append(("SPAN", (0, bh_start_row), (0, bh_end_row)))
-            t_sbc_spans.append(("SPAN", (1, bh_start_row), (1, bh_end_row)))
-            t_sbc_spans.append(("SPAN", (2, bh_start_row), (2, bh_end_row)))
+        bh_entries_map = group_map[gkey]
 
-        s_no_counter += 1
+        # Detect allowable settlement (25 mm isolated, 50 mm raft) for this soil group
+        allow_settlement_mm = 25
+        if not is_rock_group:
+            for bh_recs in bh_entries_map.values():
+                for rec in bh_recs:
+                    if str(rec["entry"].get("sbcFootingType") or "").strip().lower() == "raft":
+                        allow_settlement_mm = 50
+                        break
+                if allow_settlement_mm == 50:
+                    break
 
-    t_sbc_table = Table(sbc_rows, colWidths=[25, 74, 42, 57, 57, 54, 49, 48, 57, 60], repeatRows=1)
-    base_sbc_style = [
-        ("BACKGROUND", (0, 0), (-1, 0), PEACH_LIGHT),
-        ("BOX", (0, 0), (-1, -1), 0.5, BORDER_BLACK),
-        ("INNERGRID", (0, 0), (-1, -1), 0.5, BORDER_BLACK),
-        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("TOPPADDING", (0, 0), (-1, -1), 3),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
-        ("LEFTPADDING", (0, 0), (-1, -1), 3),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 3),
-    ] + t_sbc_spans
-    t_sbc_table.setStyle(TableStyle(base_sbc_style))
-    story.append(t_sbc_table)
+        if is_rock_group:
+            table_headers = [
+                Paragraph("<b>S. No</b>", styles["TableHeaderCenter"]),
+                Paragraph("<b>Type of Structure/<br/>Location</b>", styles["TableHeaderCenter"]),
+                Paragraph("<b>Borehole<br/>No.</b>", styles["TableHeaderCenter"]),
+                Paragraph("<b>Depth of Foundation<br/>(from E.G.L.) (m)</b>", styles["TableHeaderCenter"]),
+                Paragraph("<b>R.L. of Foundation<br/>(from E.G.L.) (m)</b>", styles["TableHeaderCenter"]),
+                Paragraph("<b>Strata Description</b>", styles["TableHeaderCenter"]),
+                Paragraph("<b>SBC (kN/m&sup2;)</b>", styles["TableHeaderCenter"]),
+                Paragraph("<b>Recommended<br/>SBC for Design<br/>(kN/m&sup2;)</b>", styles["TableHeaderCenter"]),
+            ]
+            col_widths = [28, 84, 48, 68, 68, 83, 68, 76]
+        else:
+            table_headers = [
+                Paragraph("<b>S. No</b>", styles["TableHeaderCenter"]),
+                Paragraph("<b>Type of Structure/<br/>Location</b>", styles["TableHeaderCenter"]),
+                Paragraph("<b>Borehole<br/>No.</b>", styles["TableHeaderCenter"]),
+                Paragraph("<b>Depth of Foundation<br/>(from E.G.L.) (m)</b>", styles["TableHeaderCenter"]),
+                Paragraph("<b>R.L. of Foundation<br/>(from E.G.L.) (m)</b>", styles["TableHeaderCenter"]),
+                Paragraph("<b>Strata Description</b>", styles["TableHeaderCenter"]),
+                Paragraph("<b>Considered SPT-N<br/>Value</b>", styles["TableHeaderCenter"]),
+                Paragraph("<b>SBC (kN/m&sup2;)<br/>(Shear Criteria)</b>", styles["TableHeaderCenter"]),
+                Paragraph(
+                    f"<b>Allowable Bearing<br/>Capacity (kN/m&sup2;)<br/>for {allow_settlement_mm} mm settlement</b>",
+                    styles["TableHeaderCenter"],
+                ),
+                Paragraph("<b>Recommended<br/>SBC for Design<br/>(kN/m&sup2;)</b>", styles["TableHeaderCenter"]),
+            ]
+            col_widths = [25, 74, 42, 57, 57, 54, 49, 48, 57, 60]
+
+        sbc_rows = [table_headers]
+        t_sbc_spans = []
+        current_table_row = 1
+        s_no_counter = 1
+        table_has_sdwr = False
+
+        for bh_idx in sorted(bh_entries_map.keys()):
+            bh_label = f"BH-{str(bh_idx + 1).zfill(2)}"
+            bh_recs = sorted(bh_entries_map[bh_idx], key=lambda r: r["df_val"])
+            structure_desc = _get_bh_structure_desc(bh_idx, bh_recs[0]["entry"] if bh_recs else None)
+            bh_start_row = current_table_row
+
+            for e_idx, rec in enumerate(bh_recs):
+                e = rec["entry"]
+                df_val = rec["df_val"]
+                bh_rl = rec["bh_rl"]
+                strata_raw = rec["strata_raw"]
+                if "sdwr" in strata_raw.lower():
+                    table_has_sdwr = True
+
+                df_str = _fmt_depth_num(df_val)
+                rl_str = f"{bh_rl - df_val:.3f}"
+                strata_escaped = escape(strata_raw)
+
+                s_no_cell = Paragraph(str(s_no_counter), styles["TableCellCenter"]) if e_idx == 0 else ""
+                struc_cell = Paragraph(structure_desc, styles["TableCellCenter"]) if e_idx == 0 else ""
+                bh_name_cell = Paragraph(f"<b>{bh_label}</b>", styles["TableCellCenter"]) if e_idx == 0 else ""
+
+                if is_rock_group:
+                    qs_val = e.get("computedQs") if e.get("computedQs") not in (None, "", "-") else e.get("sbc")
+                    rec_val = e.get("computedRecommendedSbc")
+                    if qs_val in (None, "", "-"):
+                        fb_qs, fb_rec = _compute_rock_sbc_fallback(e)
+                        if fb_qs is not None:
+                            qs_val = fb_qs
+                        if rec_val in (None, "", "-") and fb_rec is not None:
+                            rec_val = fb_rec
+                    if rec_val in (None, "", "-") and qs_val not in (None, "", "-"):
+                        rec_val = qs_val
+
+                    if qs_val not in (None, "", "-"):
+                        try:
+                            qs_str = f"{float(qs_val):.1f}"
+                        except (ValueError, TypeError):
+                            qs_str = escape(str(qs_val))
+                    else:
+                        qs_str = "-"
+
+                    if rec_val not in (None, "", "-"):
+                        try:
+                            rec_str = str(int(math.floor(float(rec_val) / 5.0 + 0.5)) * 5)
+                        except (ValueError, TypeError):
+                            rec_str = escape(str(rec_val))
+                    else:
+                        rec_str = "-"
+
+                    sbc_rows.append([
+                        s_no_cell,
+                        struc_cell,
+                        bh_name_cell,
+                        Paragraph(df_str, styles["TableCellCenter"]),
+                        Paragraph(rl_str, styles["TableCellCenter"]),
+                        Paragraph(strata_escaped, styles["TableCellCenter"]),
+                        Paragraph(qs_str, styles["TableCellCenter"]),
+                        Paragraph(f"<b>{rec_str}</b>", styles["TableCellBoldCenter"]),
+                    ])
+                else:
+                    n_val = e.get("sbcN") or e.get("fieldNValue") or "50"
+                    try:
+                        n_str = f"N={int(round(float(n_val)))}"
+                    except Exception:
+                        n_str = f"N={escape(str(n_val))}"
+
+                    qs_val = e.get("computedQs") if e.get("computedQs") not in (None, "", "-") else e.get("sbc")
+                    qa_val = (
+                        e.get("computedQa")
+                        if e.get("computedQa") not in (None, "", "-")
+                        else e.get("allowableBearingCapacity")
+                    )
+                    if qs_val in (None, "", "-") or qa_val in (None, "", "-"):
+                        fb_calc = compute_soil_sbc_sample(
+                            e,
+                            overburden_rows=overburden_correction_rows,
+                            bcf_rows=bcf_setting_rows,
+                        )
+                        if qs_val in (None, "", "-") and fb_calc.get("qs") is not None:
+                            qs_val = fb_calc["qs"]
+                        if qa_val in (None, "", "-") and fb_calc.get("qa") is not None:
+                            qa_val = fb_calc["qa"]
+
+                    if qs_val not in (None, "", "-"):
+                        try:
+                            qs_str = f"{float(qs_val):.1f}"
+                        except (ValueError, TypeError):
+                            qs_str = escape(str(qs_val))
+                    else:
+                        qs_str = "-"
+
+                    if qa_val not in (None, "", "-"):
+                        try:
+                            qa_str = f"{float(qa_val):.1f}"
+                        except (ValueError, TypeError):
+                            qa_str = escape(str(qa_val))
+                    else:
+                        qa_str = "-"
+
+                    rec_val = e.get("computedRecommendedSbc")
+                    if rec_val in (None, "", "-"):
+                        try:
+                            if qs_val not in (None, "", "-") and qa_val not in (None, "", "-"):
+                                rec_val = min(float(qs_val), float(qa_val))
+                            elif qs_val not in (None, "", "-"):
+                                rec_val = float(qs_val)
+                            elif qa_val not in (None, "", "-"):
+                                rec_val = float(qa_val)
+                        except Exception:
+                            pass
+
+                    if rec_val not in (None, "", "-"):
+                        try:
+                            rec_str = str(int(math.floor(float(rec_val) / 5.0 + 0.5)) * 5)
+                        except (ValueError, TypeError):
+                            rec_str = escape(str(rec_val))
+                    else:
+                        rec_str = "-"
+
+                    sbc_rows.append([
+                        s_no_cell,
+                        struc_cell,
+                        bh_name_cell,
+                        Paragraph(df_str, styles["TableCellCenter"]),
+                        Paragraph(rl_str, styles["TableCellCenter"]),
+                        Paragraph(strata_escaped, styles["TableCellCenter"]),
+                        Paragraph(n_str, styles["TableCellCenter"]),
+                        Paragraph(qs_str, styles["TableCellCenter"]),
+                        Paragraph(qa_str, styles["TableCellCenter"]),
+                        Paragraph(f"<b>{rec_str}</b>", styles["TableCellBoldCenter"]),
+                    ])
+
+                current_table_row += 1
+
+            bh_end_row = current_table_row - 1
+            if bh_end_row > bh_start_row:
+                t_sbc_spans.append(("SPAN", (0, bh_start_row), (0, bh_end_row)))
+                t_sbc_spans.append(("SPAN", (1, bh_start_row), (1, bh_end_row)))
+                t_sbc_spans.append(("SPAN", (2, bh_start_row), (2, bh_end_row)))
+
+            s_no_counter += 1
+
+        t_sbc_table = Table(sbc_rows, colWidths=col_widths, repeatRows=1)
+        base_sbc_style = [
+            ("BACKGROUND", (0, 0), (-1, 0), PEACH_LIGHT),
+            ("BOX", (0, 0), (-1, -1), 0.5, BORDER_BLACK),
+            ("INNERGRID", (0, 0), (-1, -1), 0.5, BORDER_BLACK),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("TOPPADDING", (0, 0), (-1, -1), 3),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+            ("LEFTPADDING", (0, 0), (-1, -1), 3),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 3),
+        ] + t_sbc_spans
+        t_sbc_table.setStyle(TableStyle(base_sbc_style))
+        story.append(t_sbc_table)
+        if table_has_sdwr:
+            story.append(
+                Paragraph(
+                    "<font size=7.5><i>*SDWR = Soft Disintegrated Weathered Rock</i></font>",
+                    styles["BodyJustified"],
+                )
+            )
+
+    if len(considered_dim_labels) == 1:
+        dims_note_str = considered_dim_labels[0]
+    elif len(considered_dim_labels) == 2:
+        dims_note_str = f"{considered_dim_labels[0]} and {considered_dim_labels[1]}"
+    elif len(considered_dim_labels) > 2:
+        dims_note_str = ", ".join(considered_dim_labels[:-1]) + f", and {considered_dim_labels[-1]}"
+    else:
+        dims_note_str = "2.0 m &times; 2.0 m"
+
     story.append(Spacer(1, 6))
     story.append(Paragraph("<b>Note:</b>", styles["BodyJustified"]))
     story.append(
         Paragraph(
-            "1. For the purpose of SBC calculations, foundation dimensions (L x B) of 2.0 m &times; 2.0 m have been considered "
-            "for Isolated (open) foundation. A sample calculation is provided in the Annexure III for reference.",
+            f"1. For the purpose of SBC calculations, foundation dimensions (L x B) of {dims_note_str} have been considered "
+            "for Isolated (open) foundation. A sample calculation is provided in the Annexure-III for reference.",
             styles["BodyJustified"],
         )
     )
@@ -2157,14 +2523,48 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
     # PAGE 9: 9.0 REFERENCES
     # -------------------------------------------------------------
     story.append(Paragraph("9.0   REFERENCES", styles["SectionHeading"]))
-    refs = [
-        "1. IS 1892 (2021): Subsurface Investigation for Foundations - Code of Practice.",
-        "2. IS 2131 (1981): Method for Standard Penetration Test for Soils.",
-        "3. IS 6403 (1981): Code of Practice for Determination of Bearing Capacity of Shallow Foundations.",
-        "4. IS 8009 (Part 1 - 1976): Code of Practice for Calculation of Settlements of Foundations.",
-        "5. IS 2720: Methods of Test for Soils (Relevant Parts).",
-    ]
-    for r in refs:
+    raw_selected_is_codes = form_data.get("selectedIsCodes")
+    if not (isinstance(raw_selected_is_codes, list) and len(raw_selected_is_codes) > 0):
+        raw_is_codes = form_data.get("isCodes")
+        if isinstance(raw_is_codes, list) and any(
+            isinstance(item, str) or (isinstance(item, dict) and ("code" in item or "description" in item))
+            for item in raw_is_codes
+        ):
+            raw_selected_is_codes = raw_is_codes
+        else:
+            raw_selected_is_codes = []
+
+    rendered_refs: List[str] = []
+    for item in raw_selected_is_codes:
+        if isinstance(item, str):
+            text = item.strip()
+            if text:
+                rendered_refs.append(f"&bull;&nbsp;&nbsp;{escape(text)}")
+        elif isinstance(item, dict):
+            code = str(item.get("code") or "").strip()
+            desc = str(item.get("description") or "").strip()
+            if not code and not desc:
+                k_val = str(item.get("key") or "").strip()
+                v_val = str(item.get("value") or "").strip()
+                if v_val.upper().startswith("IS"):
+                    code, desc = v_val, k_val
+                else:
+                    code, desc = k_val, v_val
+            if code and desc:
+                rendered_refs.append(f"&bull;&nbsp;&nbsp;<b>{escape(code)}</b> &ndash; {escape(desc)}")
+            elif code or desc:
+                rendered_refs.append(f"&bull;&nbsp;&nbsp;{escape(code or desc)}")
+
+    if not rendered_refs:
+        rendered_refs = [
+            "1. IS 1892 (2021): Subsurface Investigation for Foundations - Code of Practice.",
+            "2. IS 2131 (1981): Method for Standard Penetration Test for Soils.",
+            "3. IS 6403 (1981): Code of Practice for Determination of Bearing Capacity of Shallow Foundations.",
+            "4. IS 8009 (Part 1 - 1976): Code of Practice for Calculation of Settlements of Foundations.",
+            "5. IS 2720: Methods of Test for Soils (Relevant Parts).",
+        ]
+
+    for r in rendered_refs:
         story.append(Paragraph(r, styles["BulletItem"]))
     story.append(PageBreak())
 
@@ -2590,32 +2990,64 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
                     lab_item = None
                     if bh_lab:
                         for cand in bh_lab:
+                            if not isinstance(cand, dict):
+                                continue
+                            cand_dep = cand.get("depth")
+                            if cand_dep in (None, "", "-"):
+                                continue
                             try:
-                                if abs(float(cand.get("depth") or 0.0) - f_d) < 0.01:
+                                if abs(float(cand_dep) - f_d) < 0.01:
                                     lab_item = cand
                                     break
                             except Exception:
-                                pass
+                                if str(cand_dep).strip() == dep_str:
+                                    lab_item = cand
+                                    break
                         if not lab_item and spt_idx < len(bh_lab):
                             lab_item = bh_lab[spt_idx]
                         spt_idx += 1
 
-                    if lab_item:
-                        mc_val = lab_item.get("moistureContent")
-                        mc_str = f"{float(mc_val):.1f}" if mc_val not in (None, "", "-") else "-"
-                        gs = lab_item.get("grainSizeDistribution") or {}
-                        grav_str = f"{float(gs.get('gravel') or 0.0):.2f}"
-                        sand_str = f"{float(gs.get('sand') or 0.0):.2f}"
-                        silt_str = f"{float(gs.get('siltAndClay') or 0.0):.2f}"
-                        at = lab_item.get("atterbergLimits") or {}
-                        ll_str = str(at.get("liquidLimit") or "-")
-                        pl_str = str(at.get("plasticLimit") or "-")
-                        pi_str = str(at.get("plasticityIndex") or "-")
-                        if pl_str == "NP" or pl_str.lower() == "non-plastic":
-                            pl_str = "Non-Plastic"
-                            pi_str = "-"
+                    if not isinstance(lab_item, dict):
+                        continue
+
+                    def _fmt_lab_num(raw_val: Any, decimals: int) -> str:
+                        if raw_val in (None, "", "-"):
+                            return "-"
+                        s_val = str(raw_val).strip()
+                        if not s_val or s_val == "-":
+                            return "-"
+                        try:
+                            return f"{float(s_val):.{decimals}f}"
+                        except (ValueError, TypeError):
+                            return escape(s_val)
+
+                    def _fmt_lab_text(raw_val: Any) -> str:
+                        if raw_val in (None, "", "-"):
+                            return "-"
+                        s_val = str(raw_val).strip()
+                        return escape(s_val) if s_val and s_val != "-" else "-"
+
+                    mc_str = _fmt_lab_num(lab_item.get("moistureContent"), 1)
+                    gs = lab_item.get("grainSizeDistribution") or {}
+                    grav_str = _fmt_lab_num(gs.get("gravel"), 2)
+                    sand_str = _fmt_lab_num(gs.get("sand"), 2)
+                    silt_str = _fmt_lab_num(gs.get("siltAndClay"), 2)
+                    at = lab_item.get("atterbergLimits") or {}
+                    ll_str = _fmt_lab_text(at.get("liquidLimit"))
+                    pl_raw = _fmt_lab_text(at.get("plasticLimit"))
+                    pi_str = _fmt_lab_text(at.get("plasticityIndex"))
+                    if pl_raw.lower() in ("np", "non-plastic", "non plastic"):
+                        pl_str = "Non-Plastic"
+                        pi_str = "-"
                     else:
-                        mc_str = grav_str = sand_str = silt_str = ll_str = pl_str = pi_str = "-"
+                        pl_str = pl_raw
+
+                    has_any_lab_test = any(
+                        val != "-"
+                        for val in (mc_str, grav_str, sand_str, silt_str, ll_str, pl_str, pi_str)
+                    )
+                    if not has_any_lab_test:
+                        continue
 
                     lab_res_rows.append([
                         bh_cell,
@@ -2647,58 +3079,65 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
     story.append(PageBreak())
 
     # -------------------------------------------------------------
-    # ANNEXURE-III DIVIDER
+    # ANNEXURE-III: COLLECT SELECTED SAMPLE CALCULATION ENTRIES
     # -------------------------------------------------------------
-    annexure_iii_subtitle = (
-        "(Sample calculation for soil SBC &amp; pile capacity)"
-        if pile_recommended
-        else "(Sample Calculation for Soil SBC)"
-    )
+    selected_sample_entries: List[tuple] = []  # (bh_idx, entry_dict, is_rock)
+    for idx_s, bh_s in enumerate(sbc_details):
+        entries_iter = (
+            bh_s if isinstance(bh_s, list) else ([bh_s] if isinstance(bh_s, dict) else [])
+        )
+        bh_log_s = borehole_logs[idx_s] if idx_s < len(borehole_logs) else []
+        for entry in entries_iter:
+            if isinstance(entry, dict) and bool(entry.get("includeInSampleCalc")):
+                d_tmp = _parse_float(
+                    entry.get("sbcD")
+                    if entry.get("sbcD") not in (None, "")
+                    else (entry.get("df") or entry.get("depthFromGL") or entry.get("depth"))
+                ) or 0.0
+                strata_tmp = entry.get("strata") or get_strata_at_depth(bh_log_s, d_tmp)
+                selected_sample_entries.append((idx_s, entry, _is_rock_sbc_entry(entry, strata_tmp)))
+
+    if not selected_sample_entries:
+        fallback_sbc: Dict[str, Any] = {}
+        fallback_bh_idx = 0
+        for idx_s, bh_s in enumerate(sbc_details):
+            if isinstance(bh_s, list) and bh_s:
+                fallback_sbc = bh_s[0] if isinstance(bh_s[0], dict) else {}
+                fallback_bh_idx = idx_s
+                break
+            elif isinstance(bh_s, dict) and bh_s:
+                fallback_sbc = bh_s
+                fallback_bh_idx = idx_s
+                break
+        bh_log_f = borehole_logs[fallback_bh_idx] if fallback_bh_idx < len(borehole_logs) else []
+        d_f = _parse_float(
+            fallback_sbc.get("sbcD")
+            if fallback_sbc.get("sbcD") not in (None, "")
+            else (fallback_sbc.get("df") or fallback_sbc.get("depthFromGL") or fallback_sbc.get("depth"))
+        ) or 0.0
+        strata_f = fallback_sbc.get("strata") or get_strata_at_depth(bh_log_f, d_f)
+        selected_sample_entries.append((fallback_bh_idx, fallback_sbc, _is_rock_sbc_entry(fallback_sbc, strata_f)))
+
+    has_rock_sample = any(item[2] for item in selected_sample_entries)
+    has_soil_sample = any(not item[2] for item in selected_sample_entries)
+
+    if pile_recommended:
+        annexure_iii_subtitle = "(Sample calculation for soil SBC &amp; pile capacity)"
+    elif len(selected_sample_entries) > 1 or (has_rock_sample and has_soil_sample):
+        annexure_iii_subtitle = "(Sample Calculations for Safe Bearing Capacity)"
+    elif has_rock_sample:
+        annexure_iii_subtitle = "(Sample Calculation for Rock SBC)"
+    else:
+        annexure_iii_subtitle = "(Sample Calculation for Soil SBC)"
+
     story.append(Spacer(1, 200))
     story.append(Paragraph("ANNEXURE-III", styles["DividerTitle"]))
     story.append(Paragraph(annexure_iii_subtitle, styles["DividerSubtitle"]))
     story.append(PageBreak())
 
     # -------------------------------------------------------------
-    # SBC CALCULATIONS (SHEAR & SETTLEMENT CRITERIA - DYNAMIC)
+    # SBC SAMPLE CALCULATIONS (DYNAMIC - ONE OR MULTIPLE SELECTED)
     # -------------------------------------------------------------
-    t_calc_title = Table([[Paragraph("<b>CALCULATION OF BEARING CAPACITY BASED ON SHEAR CRITERIA AS PER IS 6403:1981</b>", styles["TableHeaderCenter"])]], colWidths=[USABLE_P_WIDTH])
-    t_calc_title.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, -1), PEACH_HEADER),
-        ("BOX", (0, 0), (-1, -1), 0.5, BORDER_BLACK),
-        ("ALIGN", (0, 0), (-1, -1), "CENTER"),
-        ("TOPPADDING", (0, 0), (-1, -1), 4),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-    ]))
-    story.append(t_calc_title)
-    story.append(Spacer(1, 8))
-
-    sample_sbc = {}
-    sample_bh_idx = 0
-    for idx_s, bh_s in enumerate(sbc_details):
-        if isinstance(bh_s, list) and bh_s:
-            sample_sbc = bh_s[0]
-            sample_bh_idx = idx_s
-            break
-        elif isinstance(bh_s, dict) and bh_s:
-            sample_sbc = bh_s
-            sample_bh_idx = idx_s
-            break
-
-    sample_bh_label = f"BH-{str(sample_bh_idx + 1).zfill(2)}"
-    sample_structure = (
-        str(bh_structure_types[sample_bh_idx]).strip()
-        if sample_bh_idx < len(bh_structure_types) and bh_structure_types[sample_bh_idx] not in (None, "")
-        else project_name
-    )
-    sample_location = (
-        str(bh_locations[sample_bh_idx]).strip()
-        if sample_bh_idx < len(bh_locations) and bh_locations[sample_bh_idx] not in (None, "")
-        else location_short
-    )
-
-    calc = compute_soil_sbc_sample(sample_sbc)
-
     def _fmt_num(val: Optional[float], dec: int = 2, suffix: str = "") -> str:
         if val is None:
             return "-"
@@ -2709,267 +3148,396 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
             return "-"
         return f"{val:g}"
 
-    c_b = calc["b"]
-    c_l = calc["l"]
-    c_df = calc["df"] if calc["df"] is not None else calc["d"]
-    c_d = calc["d"]
-    c_n_str = _fmt_g(calc["n"])
-    c_nr_str = _fmt_num(calc["nr"], 2) if (calc["nr"] is not None and calc["nr"] != calc["n"]) else _fmt_g(calc["nr"])
-    c_c_str = _fmt_g(calc["c"])
-    c_phi_str = _fmt_g(calc["phi"])
-    c_gamma_str = _fmt_g(calc["gamma"])
-    c_strata = get_strata_at_depth(
-        borehole_logs[sample_bh_idx] if sample_bh_idx < len(borehole_logs) else [],
-        c_d if c_d is not None else 0.0,
-    )
-    c_qs = calc["qs"]
-    c_qd = calc["qd"]
-    c_qa = calc["qa"]
-    c_fos = calc["fos"]
-    c_w_prime = calc["w_prime"]
-
-    calc_meta = [
-        ("Structure", f": {escape(sample_structure)}", "Strata Description", f"= {escape(c_strata)}"),
-        ("Location", f": {escape(sample_location)}", "Standard Penetration Number (N) from SPT Test", f"= {escape(c_n_str)}"),
-        ("Borehole No.", f": {sample_bh_label}", "Corrected standard Penetration Number (N)", f"= {escape(c_nr_str)}"),
-        ("Depth from GL", f": {_fmt_num(c_d, 2, ' m')}", "Considered Cohesion (C)", f"= {escape(c_c_str)} kN/m&sup2;" if calc["c"] is not None else "= -"),
-        ("", "", "Considered Angle of internal friction (&Oslash;)", f"= {escape(c_phi_str)} Deg" if calc["phi"] is not None else "= -"),
-    ]
-    t_calc_meta = Table([[
-        Paragraph(f"<b>{k1}</b>", styles["TableCellBoldLeft"]),
-        Paragraph(v1, styles["TableCellLeft"]),
-        Paragraph(f"<b>{k2}</b>", styles["TableCellBoldLeft"]),
-        Paragraph(v2, styles["TableCellLeft"]),
-    ] for k1, v1, k2, v2 in calc_meta], colWidths=[90, 160, 180, 90])
-    t_calc_meta.setStyle(TableStyle([
-        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("TOPPADDING", (0, 0), (-1, -1), 1),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
-    ]))
-    story.append(t_calc_meta)
-    story.append(Spacer(1, 6))
-
-    regime = calc["regime"]
-    if regime == "local":
-        story.append(Paragraph("<b>As &Oslash; &le; 28&deg; it is Local Shear failure.</b>", styles["BodyJustified"]))
-        story.append(Paragraph("In case of Local Shear Failure, the net ultimate bearing capacity is given by:", styles["BodyJustified"]))
-        formula_str = (
-            "<b>q<sub>d</sub> = 2/3 C N'<sub>c</sub> s<sub>c</sub> d<sub>c</sub> i<sub>c</sub> + q (N'<sub>q</sub> &ndash; 1) s<sub>q</sub> d<sub>q</sub> i<sub>q</sub> + 0.5 &gamma; B N'<sub>&gamma;</sub> s<sub>&gamma;</sub> d<sub>&gamma;</sub> i<sub>&gamma;</sub> W'</b>"
-        )
-    elif regime == "general":
-        story.append(Paragraph("<b>As &Oslash; &ge; 36&deg; it is General Shear failure.</b>", styles["BodyJustified"]))
-        story.append(Paragraph("In case of General Shear Failure, the net ultimate bearing capacity is given by:", styles["BodyJustified"]))
-        formula_str = (
-            "<b>q<sub>d</sub> = C N<sub>c</sub> s<sub>c</sub> d<sub>c</sub> i<sub>c</sub> + q (N<sub>q</sub> &ndash; 1) s<sub>q</sub> d<sub>q</sub> i<sub>q</sub> + 0.5 &gamma; B N<sub>&gamma;</sub> s<sub>&gamma;</sub> d<sub>&gamma;</sub> i<sub>&gamma;</sub> W'</b>"
-        )
-    else:
-        story.append(Paragraph("<b>As 28&deg; &lt; &Oslash; &lt; 36&deg; it is Intermediate Shear failure.</b>", styles["BodyJustified"]))
-        story.append(Paragraph("In case of Intermediate Shear Failure, the net ultimate bearing capacity is given by:", styles["BodyJustified"]))
-        formula_str = (
-            "<b>q<sub>d</sub> = 1/2 {[C N<sub>c</sub> s<sub>c</sub> d<sub>c</sub> i<sub>c</sub> + q (N<sub>q</sub> &ndash; 1) s<sub>q</sub> d<sub>q</sub> i<sub>q</sub> + 0.5 &gamma; B N<sub>&gamma;</sub> s<sub>&gamma;</sub> d<sub>&gamma;</sub> i<sub>&gamma;</sub> W']<br/>"
-            "&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;+ [2/3 C N'<sub>c</sub> s<sub>c</sub> d<sub>c</sub> i<sub>c</sub> + q (N'<sub>q</sub> &ndash; 1) s<sub>q</sub> d<sub>q</sub> i<sub>q</sub> + 0.5 &gamma; B N'<sub>&gamma;</sub> s<sub>&gamma;</sub> d<sub>&gamma;</sub> i<sub>&gamma;</sub> W']}</b>"
-        )
-    story.append(Paragraph(formula_str, styles["BodyJustified"]))
-    story.append(Spacer(1, 6))
-
-    footing_label = "Raft" if calc["footing_type"] == "raft" else "Isolated"
-    shape_label = calc["shape"].capitalize() if calc["shape"] else "-"
-    alpha_str = _fmt_g(calc["alpha"])
-
-    param_table_rows = [
-        [Paragraph("<b>Description</b>", styles["TableHeaderCenter"]), Paragraph("<b>Unit</b>", styles["TableHeaderCenter"]), Paragraph("<b>Value</b>", styles["TableHeaderCenter"])],
-        [Paragraph("Type of open foundation", styles["TableCellLeft"]), Paragraph("-", styles["TableCellCenter"]), Paragraph(footing_label, styles["TableCellCenter"])],
-        [Paragraph("Shape of open foundation", styles["TableCellLeft"]), Paragraph("-", styles["TableCellCenter"]), Paragraph(shape_label, styles["TableCellCenter"])],
-        [Paragraph("Width of foundation (B)", styles["TableCellLeft"]), Paragraph("m", styles["TableCellCenter"]), Paragraph(_fmt_num(c_b, 2), styles["TableCellCenter"])],
-        [Paragraph("Length of foundation (L)", styles["TableCellLeft"]), Paragraph("m", styles["TableCellCenter"]), Paragraph(_fmt_num(c_l, 2), styles["TableCellCenter"])],
-        [Paragraph("Angle of inclination of open foundation (&alpha;)", styles["TableCellLeft"]), Paragraph("Deg", styles["TableCellCenter"]), Paragraph(alpha_str, styles["TableCellCenter"])],
-        [Paragraph("Depth of base of open foundation below the scour level(D<sub>f</sub>)", styles["TableCellLeft"]), Paragraph("m", styles["TableCellCenter"]), Paragraph(_fmt_num(c_df, 2), styles["TableCellCenter"])],
-        [Paragraph("Cohesion of bearing soil (C)", styles["TableCellLeft"]), Paragraph("kN/m&sup2;", styles["TableCellCenter"]), Paragraph(c_c_str, styles["TableCellCenter"])],
-        [Paragraph("Angle of internal friction of bearing soil considered (&phi;)", styles["TableCellLeft"]), Paragraph("Deg", styles["TableCellCenter"]), Paragraph(c_phi_str, styles["TableCellCenter"])],
-        [Paragraph("Reduced Angle of internal friction of bearing soil considered (&Oslash;')", styles["TableCellLeft"]), Paragraph("Deg", styles["TableCellCenter"]), Paragraph(_fmt_num(calc["phi_prime"], 2), styles["TableCellCenter"])],
-        [Paragraph("Bulk unit weight of bearing soil layer (&gamma;)", styles["TableCellLeft"]), Paragraph("kN/m&sup3;", styles["TableCellCenter"]), Paragraph(c_gamma_str, styles["TableCellCenter"])],
-        [Paragraph("Effective unit weight of bearing soil layer (&gamma;<sub>sub</sub>)", styles["TableCellLeft"]), Paragraph("kN/m&sup3;", styles["TableCellCenter"]), Paragraph(_fmt_num(calc["gamma_sub"], 2), styles["TableCellCenter"])],
-        [Paragraph("Effective overburden pressure at base of foundation (q)", styles["TableCellLeft"]), Paragraph("kN/m&sup2;", styles["TableCellCenter"]), Paragraph(_fmt_num(calc["q"], 2), styles["TableCellCenter"])],
-    ]
-    t_param = Table(param_table_rows, colWidths=[330, 80, 110])
-    t_param.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, 0), GRAY_BG),
-        ("BOX", (0, 0), (-1, -1), 0.5, BORDER_BLACK),
-        ("INNERGRID", (0, 0), (-1, -1), 0.5, BORDER_BLACK),
-        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("TOPPADDING", (0, 0), (-1, -1), 2.5),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
-    ]))
-    story.append(t_param)
-    story.append(Spacer(1, 6))
-
-    story.append(Paragraph("<b>As per IS: 6403, Table 1, Bearing Capacity Factors:</b>", styles["BodyJustified"]))
-    bcf_rows = [
-        [Paragraph(f"<b>N<sub>c</sub></b> = {_fmt_num(calc['nc'], 3)}", styles["TableCellLeft"]), Paragraph(f"<b>N'<sub>c</sub></b> = {_fmt_num(calc['nc_p'], 3)}", styles["TableCellLeft"])],
-        [Paragraph(f"<b>N<sub>q</sub></b> = {_fmt_num(calc['nq'], 3)}", styles["TableCellLeft"]), Paragraph(f"<b>N'<sub>q</sub></b> = {_fmt_num(calc['nq_p'], 3)}", styles["TableCellLeft"])],
-        [Paragraph(f"<b>N<sub>&gamma;</sub></b> = {_fmt_num(calc['ng'], 3)}", styles["TableCellLeft"]), Paragraph(f"<b>N'<sub>&gamma;</sub></b> = {_fmt_num(calc['ng_p'], 3)}", styles["TableCellLeft"])],
-    ]
-    t_bcf = Table(bcf_rows, colWidths=[260, 260])
-    t_bcf.setStyle(TableStyle([
-        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("TOPPADDING", (0, 0), (-1, -1), 1),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
-    ]))
-    story.append(t_bcf)
-    story.append(PageBreak())
-
-    # Shape, Depth Factors & Settlement Criteria
-    story.append(Spacer(1, 10))
-    story.append(
-        Paragraph(
-            f"<b>As per IS: 6403, Table 2, Shape Factors:</b> &nbsp;&nbsp;&nbsp;&nbsp; "
-            f"S<sub>c</sub> = {_fmt_num(calc['sc'], 3)} &nbsp;|&nbsp; S<sub>q</sub> = {_fmt_num(calc['sq'], 3)} &nbsp;|&nbsp; S<sub>&gamma;</sub> = {_fmt_num(calc['sg'], 3)}",
-            styles["BodyJustified"],
-        )
-    )
-    story.append(
-        Paragraph(
-            f"<b>As per IS: 6403, Clause 5.1.2.2, Depth Factor:</b> &nbsp;&nbsp;&nbsp;&nbsp; "
-            f"d<sub>c</sub> = {_fmt_num(calc['dc'], 3)} &nbsp;|&nbsp; d<sub>q</sub> = {_fmt_num(calc['dq'], 3)} &nbsp;|&nbsp; d<sub>&gamma;</sub> = {_fmt_num(calc['dg'], 3)}",
-            styles["BodyJustified"],
-        )
-    )
-    story.append(
-        Paragraph(
-            f"<b>As per IS: 6403, Clause 5.1.2.3, Inclination Factors:</b> &nbsp;&nbsp;&nbsp;&nbsp; "
-            f"i<sub>c</sub> = {_fmt_num(calc['ic'], 3)} &nbsp;|&nbsp; i<sub>q</sub> = {_fmt_num(calc['iq'], 3)} &nbsp;|&nbsp; i<sub>&gamma;</sub> = {_fmt_num(calc['ig'], 3)}",
-            styles["BodyJustified"],
-        )
-    )
-    fos_str = _fmt_g(c_fos)
-    w_prime_str = _fmt_g(c_w_prime)
-    qd_str = _fmt_num(c_qd, 2)
-    qs_str = _fmt_num(c_qs, 2)
-
-    story.append(
-        Paragraph(
-            f"<b>Water table correction factor <i>w'</i> = {w_prime_str}. Factor of safety = {fos_str}.</b>",
-            styles["BodyJustified"],
-        )
-    )
-    story.append(
-        Paragraph(
-            f"<b>Ultimate bearing capacity, <i>q</i><sub>d</sub> = {qd_str}{' kN/m&sup2;' if c_qd is not None else ''}</b>",
-            styles["BodyJustified"],
-        )
-    )
-    story.append(Spacer(1, 2))
-
-    eq_label_style = ParagraphStyle(
-        "EqLabel",
+    factor_heading_style = ParagraphStyle(
+        "FactorHeading",
         parent=styles["BodyJustified"],
-        fontName="Times-Bold",
-        fontSize=10,
-        leading=13,
-        alignment=0,
-        spaceAfter=0,
-    )
-    eq_center_style = ParagraphStyle(
-        "EqCenter",
-        parent=styles["BodyJustified"],
-        fontName="Times-Bold",
+        fontName="Times-Roman",
         fontSize=9.5,
-        leading=11.5,
-        alignment=1,
-        spaceAfter=0,
-    )
-    eq_result_style = ParagraphStyle(
-        "EqResult",
-        parent=styles["BodyJustified"],
-        fontName="Times-Bold",
-        fontSize=10.5,
-        leading=14,
-        textColor=NAVY_BLUE,
+        leading=12.5,
         alignment=0,
         spaceAfter=0,
     )
-    eq_result_center_style = ParagraphStyle(
-        "EqResultCenter",
-        parent=eq_result_style,
+    factor_sym_style = ParagraphStyle(
+        "FactorSym",
+        parent=styles["BodyJustified"],
+        fontName="Times-Roman",
+        fontSize=9.5,
+        leading=12.5,
         alignment=1,
+        spaceAfter=0,
+    )
+    factor_sym_bold_style = ParagraphStyle(
+        "FactorSymBold",
+        parent=factor_sym_style,
+        fontName="Times-Bold",
+    )
+    factor_val_style = ParagraphStyle(
+        "FactorVal",
+        parent=styles["BodyJustified"],
+        fontName="Times-Roman",
+        fontSize=9.5,
+        leading=12.5,
+        alignment=1,
+        spaceAfter=0,
+    )
+    factor_left_style = ParagraphStyle(
+        "FactorLeft",
+        parent=styles["BodyJustified"],
+        fontName="Times-Roman",
+        fontSize=9.5,
+        leading=12.5,
+        alignment=0,
+        spaceAfter=0,
     )
 
-    def _fraction_table(num_html: str, den_html: str, width: float = 48) -> Table:
-        t_frac = Table(
-            [
-                [Paragraph(num_html, eq_center_style)],
-                [Paragraph(den_html, eq_center_style)],
-            ],
-            colWidths=[width],
+    _ROCK_ELASTIC_PRESETS = {
+        "20000000": (20000000.0, 0.10),
+        "10000000": (10000000.0, 0.20),
+        "5000000": (5000000.0, 0.30),
+        "1000000": (1000000.0, 0.40),
+    }
+
+    for sample_idx, (sample_bh_idx, sample_sbc, is_rock_sample) in enumerate(selected_sample_entries):
+        if sample_idx > 0:
+            story.append(PageBreak())
+
+        sample_bh_label = f"BH-{str(sample_bh_idx + 1).zfill(2)}"
+        sample_structure = (
+            str(bh_structure_types[sample_bh_idx]).strip()
+            if sample_bh_idx < len(bh_structure_types) and bh_structure_types[sample_bh_idx] not in (None, "")
+            else project_name
         )
-        t_frac.setStyle(
-            TableStyle([
-                ("LINEBELOW", (0, 0), (0, 0), 0.7, BORDER_BLACK),
+        sample_location = (
+            str(bh_locations[sample_bh_idx]).strip()
+            if sample_bh_idx < len(bh_locations) and bh_locations[sample_bh_idx] not in (None, "")
+            else location_short
+        )
+
+        if is_rock_sample:
+            # Design of Foundation Resting on Rock as per IS 12070-1987 (matches Master Copy Page 40)
+            r_df = _parse_float(sample_sbc.get("df") or sample_sbc.get("sbcD") or sample_sbc.get("depthFromGL") or sample_sbc.get("depthTop"))
+            r_b = _parse_float(sample_sbc.get("widthB") or sample_sbc.get("sbcB") or sample_sbc.get("width")) or 3.0
+            r_l = _parse_float(sample_sbc.get("lengthL") or sample_sbc.get("sbcL") or sample_sbc.get("footingLength")) or r_b
+            use_pli = bool(sample_sbc.get("usePli"))
+            pli_val = _parse_float(sample_sbc.get("pli"))
+            qc_val = (22.0 * pli_val) if (use_pli and pli_val is not None) else _parse_float(sample_sbc.get("qc"))
+            nj_val = _parse_float(sample_sbc.get("rockTypeNj")) or 0.40
+            cw_val = _parse_float(sample_sbc.get("cw")) or 0.50
+            cj_val = _parse_float(sample_sbc.get("cj")) or 0.50
+
+            qs_nmm2 = (qc_val * nj_val * cw_val * cj_val) if qc_val is not None else None
+            qs_knm2 = (qs_nmm2 * 1000.0) if qs_nmm2 is not None else None
+            stored_qs = _parse_float(sample_sbc.get("computedQs"))
+            design_sbp = stored_qs if stored_qs is not None else (
+                math.floor((qs_knm2 * 0.85) / 10.0) * 10.0 if qs_knm2 is not None else None
+            )
+            stored_rec = _parse_float(sample_sbc.get("computedRecommendedSbc"))
+            rec_sbc = stored_rec if stored_rec is not None else design_sbp
+
+            # Elastic properties & immediate settlement
+            preset_key = str(sample_sbc.get("selectedElasticIndex") or "20000000")
+            preset_e, preset_mu = _ROCK_ELASTIC_PRESETS.get(preset_key, (20000000.0, 0.10))
+            if bool(sample_sbc.get("isCustomSettlement")):
+                e_val = _parse_float(sample_sbc.get("customE")) or preset_e
+                mu_val = _parse_float(sample_sbc.get("customMu"))
+                if mu_val is None:
+                    mu_val = preset_mu
+            else:
+                e_val, mu_val = preset_e, preset_mu
+
+            i_factor = 0.82 if (r_b > 0 and r_l > 0 and abs(r_b - r_l) < 1e-6) else 1.00
+            q_for_settle = qs_knm2 if qs_knm2 is not None else (rec_sbc if rec_sbc is not None else 0.0)
+            si_mm = (((q_for_settle * r_b * (1.0 - mu_val * mu_val) * i_factor) / e_val) * 1000.0) if (e_val and e_val > 0 and q_for_settle > 0) else None
+
+            t_rock_title = Table(
+                [[Paragraph("<b>Design of Foundation Resting on Rock as per IS 12070-1987</b>", styles["TableHeaderCenter"])]],
+                colWidths=[USABLE_P_WIDTH],
+            )
+            t_rock_title.setStyle(TableStyle([
+                ("BACKGROUND", (0, 0), (-1, -1), PEACH_HEADER),
+                ("BOX", (0, 0), (-1, -1), 0.5, BORDER_BLACK),
                 ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+                ("TOPPADDING", (0, 0), (-1, -1), 5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+            ]))
+            story.append(t_rock_title)
+            story.append(Spacer(1, 8))
+
+            rock_rows = [
+                [Paragraph("<b>Project</b>", styles["TableCellBoldLeft"]), Paragraph(escape(project_name), styles["TableCellLeft"]), "", ""],
+                [Paragraph("<b>Structure / Location</b>", styles["TableCellBoldLeft"]), Paragraph(f"{escape(sample_structure)} / {escape(sample_location)}", styles["TableCellLeft"]), "", ""],
+                [Paragraph("<b>Bearing capacity Calculation (IS 12070:1987)</b>", styles["TableCellBoldLeft"]), "", Paragraph("<b>q<sub>s</sub> = q<sub>c</sub> &times; N<sub>j</sub> &times; C<sub>w</sub> &times; C<sub>j</sub></b>", styles["TableCellBoldCenter"]), ""],
+                [Paragraph("Based on Borehole", styles["TableCellLeft"]), Paragraph("=", styles["TableCellCenter"]), Paragraph(f"<b>{sample_bh_label}</b>", styles["TableCellCenter"]), Paragraph("", styles["TableCellLeft"])],
+                [Paragraph("Depth of foundation (D<sub>f</sub>)", styles["TableCellLeft"]), Paragraph("=", styles["TableCellCenter"]), Paragraph(_fmt_g(r_df), styles["TableCellCenter"]), Paragraph("m", styles["TableCellLeft"])],
+                [Paragraph("Width of foundation, B", styles["TableCellLeft"]), Paragraph("=", styles["TableCellCenter"]), Paragraph(_fmt_g(r_b), styles["TableCellCenter"]), Paragraph("m", styles["TableCellLeft"])],
+                [Paragraph("Length of foundation, L", styles["TableCellLeft"]), Paragraph("=", styles["TableCellCenter"]), Paragraph(_fmt_g(r_l), styles["TableCellCenter"]), Paragraph("m", styles["TableCellLeft"])],
+                [Paragraph("Compressive strength of rock, q<sub>c</sub>", styles["TableCellLeft"]), Paragraph("=", styles["TableCellCenter"]), Paragraph(_fmt_num(qc_val, 2), styles["TableCellCenter"]), Paragraph("N/mm&sup2;" + (" (22 &times; PLI)" if use_pli else ""), styles["TableCellLeft"])],
+                [Paragraph("Joint factor, N<sub>j</sub>", styles["TableCellLeft"]), Paragraph("=", styles["TableCellCenter"]), Paragraph(_fmt_num(nj_val, 2), styles["TableCellCenter"]), Paragraph("As per IS 12070", styles["TableCellLeft"])],
+                [Paragraph("Water correction factor, C<sub>w</sub>", styles["TableCellLeft"]), Paragraph("=", styles["TableCellCenter"]), Paragraph(_fmt_num(cw_val, 2), styles["TableCellCenter"]), Paragraph("", styles["TableCellLeft"])],
+                [Paragraph("Joint condition factor, C<sub>j</sub>", styles["TableCellLeft"]), Paragraph("=", styles["TableCellCenter"]), Paragraph(_fmt_num(cj_val, 2), styles["TableCellCenter"]), Paragraph("", styles["TableCellLeft"])],
+                [Paragraph("Safe bearing pressure, q<sub>s</sub>", styles["TableCellLeft"]), Paragraph("=", styles["TableCellCenter"]), Paragraph(_fmt_num(qs_nmm2, 3), styles["TableCellCenter"]), Paragraph("N/mm&sup2;", styles["TableCellLeft"])],
+                [Paragraph("", styles["TableCellLeft"]), Paragraph("=", styles["TableCellCenter"]), Paragraph(_fmt_num(qs_knm2, 1), styles["TableCellCenter"]), Paragraph("kN/m&sup2;", styles["TableCellLeft"])],
+                [Paragraph("<b>Design Safe Bearing Pressure (85% of q<sub>s</sub>)</b>", styles["TableCellBoldLeft"]), Paragraph("=", styles["TableCellCenter"]), Paragraph(f"<b>{_fmt_num(design_sbp, 1)}</b>", styles["TableCellBoldCenter"]), Paragraph("<b>kN/m&sup2;</b>", styles["TableCellBoldLeft"])],
+                [Paragraph("<b>For safe design, recommended SBC</b>", styles["TableCellBoldLeft"]), Paragraph("=", styles["TableCellCenter"]), Paragraph(f"<b>{_fmt_num(rec_sbc, 1)}</b>", styles["TableCellBoldCenter"]), Paragraph("<b>kN/m&sup2;</b>", styles["TableCellBoldLeft"])],
+                [Paragraph("<b>Settlement Calculation:</b> &nbsp; Immediate Settlement, S<sub>i</sub> = [q &times; B &times; (1 &minus; &mu;&sup2;) &times; I] / E", styles["TableCellBoldLeft"]), "", "", ""],
+                [Paragraph("Net intensity of Pressure, q", styles["TableCellLeft"]), Paragraph("=", styles["TableCellCenter"]), Paragraph(_fmt_num(q_for_settle, 1), styles["TableCellCenter"]), Paragraph("kN/m&sup2;", styles["TableCellLeft"])],
+                [Paragraph("Poisson's ratio, &mu;", styles["TableCellLeft"]), Paragraph("=", styles["TableCellCenter"]), Paragraph(_fmt_num(mu_val, 2), styles["TableCellCenter"]), Paragraph("", styles["TableCellLeft"])],
+                [Paragraph("Influence / Rigidity Factor, I", styles["TableCellLeft"]), Paragraph("=", styles["TableCellCenter"]), Paragraph(_fmt_num(i_factor, 2), styles["TableCellCenter"]), Paragraph("", styles["TableCellLeft"])],
+                [Paragraph("Modulus of Elasticity of rock strata, E", styles["TableCellLeft"]), Paragraph("=", styles["TableCellCenter"]), Paragraph(_fmt_num(e_val, 1), styles["TableCellCenter"]), Paragraph("kN/m&sup2;", styles["TableCellLeft"])],
+                [Paragraph(f"<b>Immediate Settlement, S<sub>i</sub> (for {_fmt_dim_num(r_l)} m &times; {_fmt_dim_num(r_b)} m footing)</b>", styles["TableCellBoldLeft"]), Paragraph("=", styles["TableCellCenter"]), Paragraph(f"<b>{_fmt_num(si_mm, 2)}</b>", styles["TableCellBoldCenter"]), Paragraph("<b>mm</b>", styles["TableCellBoldLeft"])],
+            ]
+
+            t_rock_calc = Table(rock_rows, colWidths=[235, 25, 110, 153])
+            t_rock_calc.setStyle(TableStyle([
+                ("SPAN", (1, 0), (3, 0)),
+                ("SPAN", (1, 1), (3, 1)),
+                ("SPAN", (0, 2), (1, 2)),
+                ("SPAN", (2, 2), (3, 2)),
+                ("SPAN", (0, 15), (3, 15)),
+                ("BACKGROUND", (0, 2), (3, 2), PEACH_LIGHT),
+                ("BACKGROUND", (0, 15), (3, 15), GRAY_BG),
+                ("BOX", (0, 0), (-1, -1), 0.7, BORDER_BLACK),
+                ("LINEBELOW", (0, 0), (-1, 2), 0.5, BORDER_BLACK),
+                ("LINEABOVE", (0, 15), (-1, 15), 0.7, BORDER_BLACK),
+                ("LINEBELOW", (0, 15), (-1, 15), 0.5, BORDER_BLACK),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("TOPPADDING", (0, 0), (-1, -1), 3.5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 3.5),
+                ("LEFTPADDING", (0, 0), (-1, -1), 5),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+            ]))
+            story.append(t_rock_calc)
+            story.append(Spacer(1, 6))
+            if rec_sbc is not None:
+                safety_status = "safe" if (si_mm is None or si_mm <= 12.0) else "exceeds 12 mm limit"
+                story.append(
+                    Paragraph(
+                        f"<b>Since allowable settlement is 12 mm, SBC of {_fmt_num(rec_sbc, 1)} kN/m&sup2; recommended for an isolated footing size up to {_fmt_dim_num(r_l)} m &times; {_fmt_dim_num(r_b)} m is {safety_status}.</b>",
+                        styles["BodyJustified"],
+                    )
+                )
+            continue
+
+        # Soil SBC Sample Calculation (IS 6403:1981 & IS 8009-I)
+        t_calc_title = Table([[Paragraph("<b>CALCULATION OF BEARING CAPACITY BASED ON SHEAR CRITERIA AS PER IS 6403:1981</b>", styles["TableHeaderCenter"])]], colWidths=[USABLE_P_WIDTH])
+        t_calc_title.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, -1), PEACH_HEADER),
+            ("BOX", (0, 0), (-1, -1), 0.5, BORDER_BLACK),
+            ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ]))
+        story.append(t_calc_title)
+        story.append(Spacer(1, 8))
+
+        calc = compute_soil_sbc_sample(
+            sample_sbc,
+            overburden_rows=overburden_correction_rows,
+            bcf_rows=bcf_setting_rows,
+        )
+
+        c_b = calc["b"]
+        c_l = calc["l"]
+        c_df = calc["df"] if calc["df"] is not None else calc["d"]
+        c_d = calc["d"]
+        c_n_str = _fmt_g(calc["n"])
+        c_nr_str = _fmt_num(calc["nr"], 2) if (calc["nr"] is not None and calc["nr"] != calc["n"]) else _fmt_g(calc["nr"])
+        c_c_str = _fmt_g(calc["c"])
+        c_phi_str = _fmt_g(calc["phi"])
+        c_gamma_str = _fmt_g(calc["gamma"])
+        c_strata = sample_sbc.get("strata") or get_strata_at_depth(
+            borehole_logs[sample_bh_idx] if sample_bh_idx < len(borehole_logs) else [],
+            c_d if c_d is not None else 0.0,
+        )
+        c_qs = calc["qs"]
+        c_qd = calc["qd"]
+        c_qa = calc["qa"]
+        c_fos = calc["fos"]
+        c_w_prime = calc["w_prime"]
+
+        calc_meta = [
+            ("Structure", f": {escape(sample_structure)}", "Strata Description", f"= {escape(c_strata)}"),
+            ("Location", f": {escape(sample_location)}", "Standard Penetration Number (N) from SPT Test", f"= {escape(c_n_str)}"),
+            ("Borehole No.", f": {sample_bh_label}", "Corrected standard Penetration Number (N)", f"= {escape(c_nr_str)}"),
+            ("Depth from GL", f": {_fmt_num(c_d, 2, ' m')}", "Considered Cohesion (C)", f"= {escape(c_c_str)} kN/m&sup2;" if calc["c"] is not None else "= -"),
+            ("", "", "Considered Angle of internal friction (&Oslash;)", f"= {escape(c_phi_str)} Deg" if calc["phi"] is not None else "= -"),
+        ]
+        t_calc_meta = Table([[
+            Paragraph(f"<b>{k1}</b>", styles["TableCellBoldLeft"]),
+            Paragraph(v1, styles["TableCellLeft"]),
+            Paragraph(f"<b>{k2}</b>", styles["TableCellBoldLeft"]),
+            Paragraph(v2, styles["TableCellLeft"]),
+        ] for k1, v1, k2, v2 in calc_meta], colWidths=[90, 160, 180, 90])
+        t_calc_meta.setStyle(TableStyle([
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("TOPPADDING", (0, 0), (-1, -1), 1),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
+        ]))
+        story.append(t_calc_meta)
+        story.append(Spacer(1, 6))
+
+        regime = calc["regime"]
+        if regime == "local":
+            story.append(Paragraph("<b>As &Oslash; &le; 28&deg; it is Local Shear failure.</b>", styles["BodyJustified"]))
+            story.append(Paragraph("In case of Local Shear Failure, the net ultimate bearing capacity is given by:", styles["BodyJustified"]))
+            formula_str = (
+                "<b>q<sub>d</sub> = 2/3 C N'<sub>c</sub> s<sub>c</sub> d<sub>c</sub> i<sub>c</sub> + q (N'<sub>q</sub> &ndash; 1) s<sub>q</sub> d<sub>q</sub> i<sub>q</sub> + 0.5 &gamma; B N'<sub>&gamma;</sub> s<sub>&gamma;</sub> d<sub>&gamma;</sub> i<sub>&gamma;</sub> W'</b>"
+            )
+        elif regime == "general":
+            story.append(Paragraph("<b>As &Oslash; &ge; 36&deg; it is General Shear failure.</b>", styles["BodyJustified"]))
+            story.append(Paragraph("In case of General Shear Failure, the net ultimate bearing capacity is given by:", styles["BodyJustified"]))
+            formula_str = (
+                "<b>q<sub>d</sub> = C N<sub>c</sub> s<sub>c</sub> d<sub>c</sub> i<sub>c</sub> + q (N<sub>q</sub> &ndash; 1) s<sub>q</sub> d<sub>q</sub> i<sub>q</sub> + 0.5 &gamma; B N<sub>&gamma;</sub> s<sub>&gamma;</sub> d<sub>&gamma;</sub> i<sub>&gamma;</sub> W'</b>"
+            )
+        else:
+            story.append(Paragraph("<b>As 28&deg; &lt; &Oslash; &lt; 36&deg; it is Intermediate Shear failure.</b>", styles["BodyJustified"]))
+            story.append(Paragraph("In case of Intermediate Shear Failure, the net ultimate bearing capacity is given by:", styles["BodyJustified"]))
+            formula_str = (
+                "<b>q<sub>d</sub> = 1/2 {[C N<sub>c</sub> s<sub>c</sub> d<sub>c</sub> i<sub>c</sub> + q (N<sub>q</sub> &ndash; 1) s<sub>q</sub> d<sub>q</sub> i<sub>q</sub> + 0.5 &gamma; B N<sub>&gamma;</sub> s<sub>&gamma;</sub> d<sub>&gamma;</sub> i<sub>&gamma;</sub> W']<br/>"
+                "&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;+ [2/3 C N'<sub>c</sub> s<sub>c</sub> d<sub>c</sub> i<sub>c</sub> + q (N'<sub>q</sub> &ndash; 1) s<sub>q</sub> d<sub>q</sub> i<sub>q</sub> + 0.5 &gamma; B N'<sub>&gamma;</sub> s<sub>&gamma;</sub> d<sub>&gamma;</sub> i<sub>&gamma;</sub> W']}</b>"
+            )
+        story.append(Paragraph(formula_str, styles["BodyJustified"]))
+        story.append(Spacer(1, 6))
+
+        footing_label = "Raft" if calc["footing_type"] == "raft" else "Isolated"
+        shape_label = calc["shape"].capitalize() if calc["shape"] else "-"
+        alpha_str = _fmt_g(calc["alpha"])
+
+        param_table_rows = [
+            [Paragraph("<b>Description</b>", styles["TableHeaderCenter"]), Paragraph("<b>Unit</b>", styles["TableHeaderCenter"]), Paragraph("<b>Value</b>", styles["TableHeaderCenter"])],
+            [Paragraph("Type of open foundation", styles["TableCellLeft"]), Paragraph("-", styles["TableCellCenter"]), Paragraph(footing_label, styles["TableCellCenter"])],
+            [Paragraph("Shape of open foundation", styles["TableCellLeft"]), Paragraph("-", styles["TableCellCenter"]), Paragraph(shape_label, styles["TableCellCenter"])],
+            [Paragraph("Width of foundation (B)", styles["TableCellLeft"]), Paragraph("m", styles["TableCellCenter"]), Paragraph(_fmt_num(c_b, 2), styles["TableCellCenter"])],
+            [Paragraph("Length of foundation (L)", styles["TableCellLeft"]), Paragraph("m", styles["TableCellCenter"]), Paragraph(_fmt_num(c_l, 2), styles["TableCellCenter"])],
+            [Paragraph("Angle of inclination of open foundation (&alpha;)", styles["TableCellLeft"]), Paragraph("Deg", styles["TableCellCenter"]), Paragraph(alpha_str, styles["TableCellCenter"])],
+            [Paragraph("Depth of base of open foundation below the scour level(D<sub>f</sub>)", styles["TableCellLeft"]), Paragraph("m", styles["TableCellCenter"]), Paragraph(_fmt_num(c_df, 2), styles["TableCellCenter"])],
+            [Paragraph("Cohesion of bearing soil (C)", styles["TableCellLeft"]), Paragraph("kN/m&sup2;", styles["TableCellCenter"]), Paragraph(c_c_str, styles["TableCellCenter"])],
+            [Paragraph("Angle of internal friction of bearing soil considered (&phi;)", styles["TableCellLeft"]), Paragraph("Deg", styles["TableCellCenter"]), Paragraph(c_phi_str, styles["TableCellCenter"])],
+            [Paragraph("Reduced Angle of internal friction of bearing soil considered (&Oslash;')", styles["TableCellLeft"]), Paragraph("Deg", styles["TableCellCenter"]), Paragraph(_fmt_num(calc["phi_prime"], 2), styles["TableCellCenter"])],
+            [Paragraph("Bulk unit weight of bearing soil layer (&gamma;)", styles["TableCellLeft"]), Paragraph("kN/m&sup3;", styles["TableCellCenter"]), Paragraph(c_gamma_str, styles["TableCellCenter"])],
+            [Paragraph("Effective unit weight of bearing soil layer (&gamma;<sub>sub</sub>)", styles["TableCellLeft"]), Paragraph("kN/m&sup3;", styles["TableCellCenter"]), Paragraph(_fmt_num(calc["gamma_sub"], 2), styles["TableCellCenter"])],
+            [Paragraph("Effective overburden pressure at base of foundation (q)", styles["TableCellLeft"]), Paragraph("kN/m&sup2;", styles["TableCellCenter"]), Paragraph(_fmt_num(calc["q"], 2), styles["TableCellCenter"])],
+        ]
+        t_param = Table(param_table_rows, colWidths=[330, 80, 110])
+        t_param.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), GRAY_BG),
+            ("BOX", (0, 0), (-1, -1), 0.5, BORDER_BLACK),
+            ("INNERGRID", (0, 0), (-1, -1), 0.5, BORDER_BLACK),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("TOPPADDING", (0, 0), (-1, -1), 2.5),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
+        ]))
+        story.append(t_param)
+        story.append(PageBreak())
+
+        # Page 2 of Soil Sample Calculation: Bearing Capacity, Shape, Depth & Inclination Factors + qd/qs + Settlement Criteria
+        story.append(Spacer(1, 4))
+
+        fos_str = _fmt_g(c_fos)
+        w_prime_str = _fmt_g(c_w_prime)
+        qd_str = _fmt_num(c_qd, 2)
+        qs_str = _fmt_num(c_qs, 2)
+
+        if regime == "local":
+            qd_eq_html = "2/3 C N'<sub>c</sub> S<sub>c</sub> d<sub>c</sub> i<sub>c</sub> + q (N'<sub>q</sub> &ndash; 1) S<sub>q</sub> d<sub>q</sub> i<sub>q</sub> + 0.5 &gamma; B N'<sub>&gamma;</sub> S<sub>&gamma;</sub> d<sub>&gamma;</sub> i<sub>&gamma;</sub> W'"
+        elif regime == "general":
+            qd_eq_html = "C N<sub>c</sub> S<sub>c</sub> d<sub>c</sub> i<sub>c</sub> + q (N<sub>q</sub> &ndash; 1) S<sub>q</sub> d<sub>q</sub> i<sub>q</sub> + 0.5 &gamma; B N<sub>&gamma;</sub> S<sub>&gamma;</sub> d<sub>&gamma;</sub> i<sub>&gamma;</sub> W'"
+        else:
+            qd_eq_html = (
+                "1/2 {[C N<sub>c</sub> S<sub>c</sub> d<sub>c</sub> i<sub>c</sub> + q (N<sub>q</sub> &ndash; 1) S<sub>q</sub> d<sub>q</sub> i<sub>q</sub> + 0.5 &gamma; B N<sub>&gamma;</sub> S<sub>&gamma;</sub> d<sub>&gamma;</sub> i<sub>&gamma;</sub> W'] +<br/>"
+                "[2/3 C N'<sub>c</sub> S<sub>c</sub> d<sub>c</sub> i<sub>c</sub> + q (N'<sub>q</sub> &ndash; 1) S<sub>q</sub> d<sub>q</sub> i<sub>q</sub> + 0.5 &gamma; B N'<sub>&gamma;</sub> S<sub>&gamma;</sub> d<sub>&gamma;</sub> i<sub>&gamma;</sub> W']}"
+            )
+
+        factor_rows = [
+            [Paragraph("As per IS: 6403, Table 1, Bearing Capacity Factors", factor_heading_style), "", "", "", "", ""],
+            [
+                Paragraph("N<sub>c</sub>", factor_sym_style),
+                Paragraph("=", factor_val_style),
+                Paragraph(_fmt_num(calc["nc"], 3), factor_val_style),
+                Paragraph("N'<sub>c</sub>", factor_sym_style),
+                Paragraph("=", factor_val_style),
+                Paragraph(_fmt_num(calc["nc_p"], 3), factor_val_style),
+            ],
+            [
+                Paragraph("N<sub>q</sub>", factor_sym_style),
+                Paragraph("=", factor_val_style),
+                Paragraph(_fmt_num(calc["nq"], 3), factor_val_style),
+                Paragraph("N'<sub>q</sub>", factor_sym_style),
+                Paragraph("=", factor_val_style),
+                Paragraph(_fmt_num(calc["nq_p"], 3), factor_val_style),
+            ],
+            [
+                Paragraph("N<sub>&gamma;</sub>", factor_sym_style),
+                Paragraph("=", factor_val_style),
+                Paragraph(_fmt_num(calc["ng"], 3), factor_val_style),
+                Paragraph("N'<sub>&gamma;</sub>", factor_sym_style),
+                Paragraph("=", factor_val_style),
+                Paragraph(_fmt_num(calc["ng_p"], 3), factor_val_style),
+            ],
+            [Paragraph("As per IS: 6403, Table 2, Shape Factors", factor_heading_style), "", "", "", "", ""],
+            [Paragraph("S<sub>c</sub>", factor_sym_style), Paragraph("=", factor_val_style), Paragraph(_fmt_num(calc["sc"], 3), factor_val_style), "", "", ""],
+            [Paragraph("S<sub>q</sub>", factor_sym_style), Paragraph("=", factor_val_style), Paragraph(_fmt_num(calc["sq"], 3), factor_val_style), "", "", ""],
+            [Paragraph("S<sub>&gamma;</sub>", factor_sym_style), Paragraph("=", factor_val_style), Paragraph(_fmt_num(calc["sg"], 3), factor_val_style), "", "", ""],
+            [Paragraph("As per IS: 6403, Clause 5.1.2.2, Depth Factor", factor_heading_style), "", "", "", "", ""],
+            [Paragraph("d<sub>c</sub>", factor_sym_style), Paragraph("=", factor_val_style), Paragraph(_fmt_num(calc["dc"], 3), factor_val_style), "", "", ""],
+            [Paragraph("d<sub>q</sub>", factor_sym_style), Paragraph("=", factor_val_style), Paragraph(_fmt_num(calc["dq"], 3), factor_val_style), "", "", ""],
+            [Paragraph("d<sub>&gamma;</sub>", factor_sym_style), Paragraph("=", factor_val_style), Paragraph(_fmt_num(calc["dg"], 3), factor_val_style), "", "", ""],
+            [Paragraph("As per IS: 6403, Clause 5.1.2.3, Inclination Factors", factor_heading_style), "", "", "", "", ""],
+            [Paragraph("i<sub>c</sub>", factor_sym_style), Paragraph("=", factor_val_style), Paragraph(_fmt_num(calc["ic"], 3), factor_val_style), "", "", ""],
+            [Paragraph("i<sub>q</sub>", factor_sym_style), Paragraph("=", factor_val_style), Paragraph(_fmt_num(calc["iq"], 3), factor_val_style), "", "", ""],
+            [Paragraph("i<sub>&gamma;</sub>", factor_sym_style), Paragraph("=", factor_val_style), Paragraph(_fmt_num(calc["ig"], 3), factor_val_style), "", "", ""],
+            [Paragraph("Water Table Correction Factor W'", factor_left_style), Paragraph("=", factor_val_style), Paragraph(w_prime_str, factor_val_style), "", "", ""],
+            [Paragraph("Factor of Safety", factor_left_style), Paragraph("=", factor_val_style), Paragraph(fos_str, factor_val_style), "", "", ""],
+            [Paragraph("<b>q<sub>d</sub></b>", factor_sym_bold_style), Paragraph("=", factor_val_style), Paragraph(qd_eq_html, factor_left_style), "", "", ""],
+            ["", Paragraph("=", factor_val_style), Paragraph(f"{qd_str} / {fos_str}", factor_left_style), "", "", ""],
+            ["", Paragraph("=", factor_val_style), Paragraph(f"<b>{qs_str}{' kN/m&sup2;' if c_qs is not None else ''}</b>", factor_left_style), "", "", ""],
+        ]
+
+        t_factors = Table(factor_rows, colWidths=[150, 24, 106, 95, 24, 121], hAlign="LEFT")
+        t_factors.setStyle(
+            TableStyle([
+                ("SPAN", (0, 0), (5, 0)),
+                ("SPAN", (0, 4), (5, 4)),
+                ("SPAN", (0, 8), (5, 8)),
+                ("SPAN", (0, 12), (5, 12)),
+                ("SPAN", (2, 18), (5, 18)),
+                ("SPAN", (2, 19), (5, 19)),
+                ("SPAN", (2, 20), (5, 20)),
                 ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
                 ("LEFTPADDING", (0, 0), (-1, -1), 2),
                 ("RIGHTPADDING", (0, 0), (-1, -1), 2),
-                ("TOPPADDING", (0, 0), (0, 0), 1),
-                ("BOTTOMPADDING", (0, 0), (0, 0), 3.5),
-                ("TOPPADDING", (0, 1), (0, 1), 2.5),
-                ("BOTTOMPADDING", (0, 1), (0, 1), 1),
+                ("TOPPADDING", (0, 0), (-1, -1), 2.5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
+                ("TOPPADDING", (0, 4), (5, 4), 5),
+                ("TOPPADDING", (0, 8), (5, 8), 5),
+                ("TOPPADDING", (0, 12), (5, 12), 5),
+                ("TOPPADDING", (0, 16), (5, 16), 5),
+                ("TOPPADDING", (0, 18), (5, 18), 5),
             ])
         )
-        return t_frac
+        story.append(t_factors)
+        story.append(Spacer(1, 10))
 
-    sbc_eq_rows = [
-        [
-            Paragraph("<b>Safe bearing capacity, <i>q</i><sub>s</sub></b>", eq_label_style),
-            Paragraph("<b>=</b>", eq_center_style),
-            _fraction_table("<b><i>q</i><sub>d</sub></b>", "<b>FOS</b>", width=48),
-        ],
-        [
-            "",
-            Paragraph("<b>=</b>", eq_center_style),
-            _fraction_table(f"<b>{qd_str}</b>", f"<b>{fos_str}</b>", width=48),
-        ],
-        [
-            "",
-            Paragraph("<b>=</b>", eq_result_center_style),
-            Paragraph(f"<b>{qs_str}{' kN/m&sup2;' if c_qs is not None else ''}</b>", eq_result_style),
-        ],
-    ]
-    t_sbc_eq = Table(sbc_eq_rows, colWidths=[118, 18, 120], hAlign="LEFT")
-    t_sbc_eq.setStyle(
-        TableStyle([
+        story.append(Paragraph("<u><b>BEARING CAPACITY BASED ON SETTLEMENT CRITERIA AS PER IS:8009-I</b></u>", styles["SectionHeading"]))
+        sf_m_str = _fmt_num(calc["sf"], 4)
+        sf_mm_str = _fmt_num(calc["sf"] * 1000.0 if calc["sf"] is not None else None, 2, " mm")
+        settle_rows = [
+            [Paragraph("Settlement in meter per unit pressure (kg/cm&sup2;)", styles["TableCellLeft"]), Paragraph(f"= {sf_m_str} &nbsp;&nbsp;(Fig.9 of IS:8009-1)", styles["TableCellLeft"])],
+            ["", Paragraph(f"= {sf_mm_str}", styles["TableCellLeft"])],
+            [Paragraph("D/&radic;(LB)", styles["TableCellLeft"]), Paragraph(f"= {_fmt_num(calc['d_over_sqrt_lb'], 2)}", styles["TableCellLeft"])],
+            [Paragraph("L/B", styles["TableCellLeft"]), Paragraph(f"= {_fmt_num(calc['l_over_b'], 2)}", styles["TableCellLeft"])],
+            [Paragraph("Rigidity factor", styles["TableCellLeft"]), Paragraph(f"= {_fmt_num(calc['rigidity'], 2)} &nbsp;&nbsp;(clause 9.5.2 of IS 8009-1)", styles["TableCellLeft"])],
+            [Paragraph("Depth Factor", styles["TableCellLeft"]), Paragraph(f"= {_fmt_num(calc['if_val'], 2)} &nbsp;&nbsp;(clause 9.5.2 of IS 8009-1, Fig12)", styles["TableCellLeft"])],
+            [Paragraph("Corrected settlement", styles["TableCellLeft"]), Paragraph(f"= {_fmt_num(calc['si_mm'], 2, ' mm')}", styles["TableCellLeft"])],
+            [Paragraph(f"<b>Bearing pressure for {calc['allow_s_mm']}mm settlement</b>", styles["TableCellBoldLeft"]), Paragraph(f"= <b>{_fmt_num(c_qa, 2, ' kN/m&sup2;')}</b>", styles["TableCellBoldLeft"])],
+        ]
+        t_settle = Table(settle_rows, colWidths=[240, 280])
+        t_settle.setStyle(TableStyle([
             ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ("ALIGN", (0, 0), (0, -1), "LEFT"),
-            ("ALIGN", (1, 0), (1, -1), "CENTER"),
-            ("ALIGN", (2, 0), (2, -1), "LEFT"),
-            ("LEFTPADDING", (0, 0), (-1, -1), 0),
-            ("RIGHTPADDING", (0, 0), (-1, -1), 2),
-            ("TOPPADDING", (0, 0), (-1, -1), 3),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
-        ])
-    )
-    story.append(t_sbc_eq)
-    story.append(Spacer(1, 12))
-
-    story.append(Paragraph("<u><b>BEARING CAPACITY BASED ON SETTLEMENT CRITERIA AS PER IS:8009-I</b></u>", styles["SectionHeading"]))
-    sf_m_str = _fmt_num(calc["sf"], 4)
-    sf_mm_str = _fmt_num(calc["sf"] * 1000.0 if calc["sf"] is not None else None, 2, " mm")
-    settle_rows = [
-        [Paragraph("Settlement in meter per unit pressure (kg/cm&sup2;)", styles["TableCellLeft"]), Paragraph(f"= {sf_m_str} &nbsp;&nbsp;(Fig.9 of IS:8009-1)", styles["TableCellLeft"])],
-        ["", Paragraph(f"= {sf_mm_str}", styles["TableCellLeft"])],
-        [Paragraph("D/&radic;(LB)", styles["TableCellLeft"]), Paragraph(f"= {_fmt_num(calc['d_over_sqrt_lb'], 2)}", styles["TableCellLeft"])],
-        [Paragraph("L/B", styles["TableCellLeft"]), Paragraph(f"= {_fmt_num(calc['l_over_b'], 2)}", styles["TableCellLeft"])],
-        [Paragraph("Rigidity factor", styles["TableCellLeft"]), Paragraph(f"= {_fmt_num(calc['rigidity'], 2)} &nbsp;&nbsp;(clause 9.5.2 of IS 8009-1)", styles["TableCellLeft"])],
-        [Paragraph("Depth Factor", styles["TableCellLeft"]), Paragraph(f"= {_fmt_num(calc['if_val'], 2)} &nbsp;&nbsp;(clause 9.5.2 of IS 8009-1, Fig12)", styles["TableCellLeft"])],
-        [Paragraph("Corrected settlement", styles["TableCellLeft"]), Paragraph(f"= {_fmt_num(calc['si_mm'], 2, ' mm')}", styles["TableCellLeft"])],
-        [Paragraph(f"<b>Bearing pressure for {calc['allow_s_mm']}mm settlement</b>", styles["TableCellBoldLeft"]), Paragraph(f"= <b>{_fmt_num(c_qa, 2, ' kN/m&sup2;')}</b>", styles["TableCellBoldLeft"])],
-    ]
-    t_settle = Table(settle_rows, colWidths=[240, 280])
-    t_settle.setStyle(TableStyle([
-        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("TOPPADDING", (0, 0), (-1, -1), 2),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
-    ]))
-    story.append(t_settle)
+            ("TOPPADDING", (0, 0), (-1, -1), 2),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+        ]))
+        story.append(t_settle)
 
     # -------------------------------------------------------------
     # ANNEXURE IV: UPLOADED SAMPLE / CORE & SITE PHOTOGRAPHS (2 PER PAGE)

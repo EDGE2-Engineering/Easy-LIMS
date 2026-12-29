@@ -43,7 +43,11 @@ const SbcStateUpdater = ({
   computedQsafe,
   computedRecommendedSbc,
   computedNR,
+  computedSampleParams,
 }) => {
+  const sampleParamsJson = JSON.stringify(computedSampleParams ?? null);
+  const existingParamsJson = JSON.stringify(value.computedSampleParams ?? null);
+
   useEffect(() => {
     if (
       value.computedQd !== computedQd ||
@@ -52,7 +56,8 @@ const SbcStateUpdater = ({
       value.computedQa !== computedQa ||
       value.computedQsafe !== computedQsafe ||
       value.computedRecommendedSbc !== computedRecommendedSbc ||
-      value.computedNR !== computedNR
+      value.computedNR !== computedNR ||
+      existingParamsJson !== sampleParamsJson
     ) {
       const timer = setTimeout(() => {
         onChange({
@@ -64,6 +69,7 @@ const SbcStateUpdater = ({
           computedQsafe,
           computedRecommendedSbc,
           computedNR,
+          computedSampleParams,
         });
       }, 0);
       return () => clearTimeout(timer);
@@ -76,6 +82,9 @@ const SbcStateUpdater = ({
     computedQsafe,
     computedRecommendedSbc,
     computedNR,
+    sampleParamsJson,
+    existingParamsJson,
+    computedSampleParams,
     value,
     onChange,
   ]);
@@ -612,6 +621,8 @@ export default function GeotechSoilSbcDetails({ value = {}, onChange }) {
     return ifLo + t * (ifHi - ifLo);
   };
 
+  const sD_over_sqrtLB = hasD && hasL && hasB && sL * sB > 0 ? sD / Math.sqrt(sL * sB) : null;
+  const sL_over_B = hasL && hasB && sB > 0 ? sL / sB : null;
   const sSf = sNR_clamped !== null && hasB ? computeSfSBC(sNR_clamped, sB) : null;
   const sIf = hasD && hasL && hasB ? computeIfSBC(sD, sL, sB) : null;
   const sSi = sSf !== null && sIf !== null ? sSf * sIf * RIGIDITY_FACTOR : null; // m (× 1000 = mm)
@@ -987,9 +998,11 @@ export default function GeotechSoilSbcDetails({ value = {}, onChange }) {
             <div className="p-3 rounded-xl bg-gray-50 border border-gray-100 text-xs font-mono text-gray-600 whitespace-pre-line leading-relaxed">
               {[
                 `φ = ${sbcPhi}°  →  φ′ = ${fmt(phiPrime)}°  |  Regime: ${regimeLabel[regime]}`,
-                `Shape factors:  Sc = ${fmt(Sc)},  Sq = ${fmt(Sq)},  Sγ = ${fmt(Sg)}`,
-                `Depth factors:  dc = ${fmt(dc_v)},  dq = dγ = ${fmt(dqdg_v)}`,
-                `Inclin. factors: ic = ${fmt(ic_v)},  iq = ${fmt(iq_v)},  iγ = ${fmt(ig_v)}`,
+                `Bearing factors (φ):   Nc = ${fmt(Nc)},  Nq = ${fmt(Nq)},  Nγ = ${fmt(Ng)}`,
+                `Bearing factors (φ′):  N′c = ${fmt(NcP)},  N′q = ${fmt(NqP)},  N′γ = ${fmt(NgP)}`,
+                `Shape factors:         Sc = ${fmt(Sc)},  Sq = ${fmt(Sq)},  Sγ = ${fmt(Sg)}`,
+                `Depth factors:         dc = ${fmt(dc_v)},  dq = dγ = ${fmt(dqdg_v)}`,
+                `Inclin. factors:       ic = ${fmt(ic_v)},  iq = ${fmt(iq_v)},  iγ = ${fmt(ig_v)}`,
                 `W′ = ${sW}${sQ !== null && sQ > 200 ? ' (capped, q > 200 kN/m²)' : ''}`,
                 '',
                 regime === 'local' || regime === 'intermediate'
@@ -1072,11 +1085,29 @@ export default function GeotechSoilSbcDetails({ value = {}, onChange }) {
             }`}
           />
           <SbcResult
+            label="Depth Ratio"
+            symbol="D/√(LB)"
+            unit="-"
+            value={sD_over_sqrtLB !== null ? fmtV(sD_over_sqrtLB, 2) : '—'}
+            formula={
+              hasD && hasL && hasB
+                ? `${sD} / √(${fmt(sL)} × ${fmt(sB)})`
+                : 'D / √(L × B)'
+            }
+          />
+          <SbcResult
+            label="Aspect Ratio"
+            symbol="L/B"
+            unit="-"
+            value={sL_over_B !== null ? fmtV(sL_over_B, 2) : '—'}
+            formula={hasL && hasB ? `${fmt(sL)} / ${fmt(sB)}` : 'L / B'}
+          />
+          <SbcResult
             label="Fox's Correction"
             symbol="If"
             unit="-"
             value={sIf !== null ? fmtV(sIf, 4) : '—'}
-            formula="Interp. on D/√LB, L/B"
+            formula="Interp. on D/√(LB), L/B"
           />
           <SbcResult
             label="Immediate Settlement"
@@ -1108,6 +1139,7 @@ export default function GeotechSoilSbcDetails({ value = {}, onChange }) {
                     ? `NR = (N + 15) / 2 = (${sbcN} + 15) / 2 = ${sNR !== null ? fmtV(sNR, 2) : 'NA'}`
                     : `NR = N = ${sbcN}  (uncorrected)`,
               `Sf = ${sSf !== null ? fmtDec(sSf) : 'NA'}  (settlement per unit pressure, m/(kg/cm²)${sNR !== null && sNR > 60 ? `; NR = ${fmtV(sNR, 2)} clamped to 60 [table max 60]` : sNR !== null && sNR < 5 ? `; NR = ${fmtV(sNR, 2)} clamped to 5 [table min 5]` : ''})`,
+              `D/√(LB) = ${sD_over_sqrtLB !== null ? fmtV(sD_over_sqrtLB, 2) : 'NA'}  |  L/B = ${sL_over_B !== null ? fmtV(sL_over_B, 2) : 'NA'}`,
               `If = ${sIf !== null ? fmtV(sIf, 4) : 'NA'}  (Fox's depth correction)`,
               `Rf = ${RIGIDITY_FACTOR}  (Rigidity factor, IS:8009)`,
               `Si = Sf × If × Rf = ${sSf !== null ? fmtDec(sSf) : '?'} × ${sIf !== null ? fmtV(sIf, 4) : '?'} × ${RIGIDITY_FACTOR} = ${sSi !== null ? fmtV(sSi, 6) : 'NA'} m  (${sSi_mm !== null ? fmtV(sSi_mm, 4) : 'NA'} mm)`,
@@ -1318,6 +1350,34 @@ export default function GeotechSoilSbcDetails({ value = {}, onChange }) {
               computedQsafe={sqSafe}
               computedRecommendedSbc={recommended}
               computedNR={sNR}
+              computedSampleParams={{
+                phiPrime,
+                gammaSub,
+                q: sQ,
+                wPrime: sQ !== null ? sW : null,
+                nc: Nc,
+                nq: Nq,
+                ng: Ng,
+                nc_p: NcP,
+                nq_p: NqP,
+                ng_p: NgP,
+                sc: Sc,
+                sq: Sq,
+                sg: Sg,
+                dc: dc_v,
+                dq: dqdg_v,
+                dg: dqdg_v,
+                ic: ic_v,
+                iq: iq_v,
+                ig: ig_v,
+                sf: sSf,
+                dOverSqrtLB: sD_over_sqrtLB,
+                lOverB: sL_over_B,
+                ifVal: sIf,
+                rigidity: RIGIDITY_FACTOR,
+                siMm: sSi_mm,
+                regime,
+              }}
             />
             <div className="px-4 pt-3 pb-2 bg-gray-50 border-b border-gray-100">
               <p className="text-[10px] font-bold text-gray-500 uppercase tracking-widest">

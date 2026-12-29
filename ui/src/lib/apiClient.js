@@ -58,6 +58,7 @@ const ENDPOINT_MAP = {
   packages: '/api/packages',
   service_unit_types: '/api/service-units',
   hsn_sac_codes: '/api/hsn-sac-codes',
+  is_codes: '/api/is-codes',
   inquiries: '/api/inquiries',
   tickets: '/api/tickets',
   ticket_comments: '/api/ticket-comments',

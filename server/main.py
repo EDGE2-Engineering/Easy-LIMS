@@ -106,8 +106,22 @@ async def init_db_pool():
             async with db_pool.acquire() as conn:
                 await conn.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS site_layout_image TEXT")
                 await conn.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS site_photos JSONB DEFAULT '[]'::jsonb")
+                await conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS is_codes (
+                        id SERIAL PRIMARY KEY,
+                        code TEXT NOT NULL,
+                        description TEXT,
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                    )
+                    """
+                )
+                await conn.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_is_codes_code_lower ON is_codes (LOWER(code))"
+                )
         except Exception as schema_err:
-            logger.warning(f"Could not auto-ensure jobs site media columns: {schema_err}")
+            logger.warning(f"Could not auto-ensure jobs/is_codes schema: {schema_err}")
     return db_pool
 
 @app.middleware("http")
@@ -3969,6 +3983,112 @@ async def delete_hsn_sac_code(code_id: int):
         return {"message": "HSN/SAC code deleted", "id": code_id}
 
 # ============================================================================
+# Dedicated IS Codes REST API Endpoints
+# ============================================================================
+
+class IsCodeCreate(BaseModel):
+    code: str
+    description: Optional[str] = None
+
+class IsCodeUpdate(BaseModel):
+    code: Optional[str] = None
+    description: Optional[str] = None
+
+async def _ensure_is_codes_table(conn):
+    await conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS is_codes (
+            id SERIAL PRIMARY KEY,
+            code TEXT NOT NULL,
+            description TEXT,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+        """
+    )
+    await conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_is_codes_code_lower ON is_codes (LOWER(code))"
+    )
+
+@app.get("/api/is-codes", tags=["IS Codes"], summary="List IS codes")
+async def list_is_codes():
+    if not db_pool:
+        raise HTTPException(status_code=500, detail="Database not connected")
+    async with db_pool.acquire() as conn:
+        await _ensure_is_codes_table(conn)
+        rows = await fetch_with_coerced_params(conn, "SELECT * FROM is_codes ORDER BY code ASC", [])
+        return [dict(r) for r in rows]
+
+@app.post("/api/is-codes", tags=["IS Codes"], status_code=201, summary="Create IS code")
+async def create_is_code(item: IsCodeCreate):
+    if not db_pool:
+        raise HTTPException(status_code=500, detail="Database not connected")
+    code_clean = (item.code or "").strip()
+    if not code_clean:
+        raise HTTPException(status_code=400, detail="IS code cannot be empty")
+    desc_clean = (item.description or "").strip() or None
+    async with db_pool.acquire() as conn:
+        await _ensure_is_codes_table(conn)
+        existing = await fetch_with_coerced_params(
+            conn, "SELECT id FROM is_codes WHERE LOWER(code) = LOWER($1)", [code_clean]
+        )
+        if existing:
+            raise HTTPException(status_code=409, detail=f'IS code "{code_clean}" already exists')
+        rows = await fetch_with_coerced_params(
+            conn,
+            "INSERT INTO is_codes (code, description) VALUES ($1, $2) RETURNING *",
+            [code_clean, desc_clean],
+        )
+        return dict(rows[0])
+
+@app.put("/api/is-codes/{code_id}", tags=["IS Codes"], summary="Update IS code")
+async def update_is_code(code_id: int, item: IsCodeUpdate):
+    if not db_pool:
+        raise HTTPException(status_code=500, detail="Database not connected")
+    async with db_pool.acquire() as conn:
+        await _ensure_is_codes_table(conn)
+        current_rows = await fetch_with_coerced_params(
+            conn, "SELECT * FROM is_codes WHERE id = $1", [code_id]
+        )
+        if not current_rows:
+            raise HTTPException(status_code=404, detail="IS code not found")
+        current = dict(current_rows[0])
+        new_code = (item.code if item.code is not None else current.get("code") or "").strip()
+        if not new_code:
+            raise HTTPException(status_code=400, detail="IS code cannot be empty")
+        new_desc = (
+            (item.description or "").strip() or None
+            if item.description is not None
+            else current.get("description")
+        )
+        dup = await fetch_with_coerced_params(
+            conn,
+            "SELECT id FROM is_codes WHERE LOWER(code) = LOWER($1) AND id <> $2",
+            [new_code, code_id],
+        )
+        if dup:
+            raise HTTPException(status_code=409, detail=f'IS code "{new_code}" already exists')
+        rows = await fetch_with_coerced_params(
+            conn,
+            "UPDATE is_codes SET code = $1, description = $2, updated_at = NOW() WHERE id = $3 RETURNING *",
+            [new_code, new_desc, code_id],
+        )
+        return dict(rows[0])
+
+@app.delete("/api/is-codes/{code_id}", tags=["IS Codes"], summary="Delete IS code")
+async def delete_is_code(code_id: int):
+    if not db_pool:
+        raise HTTPException(status_code=500, detail="Database not connected")
+    async with db_pool.acquire() as conn:
+        await _ensure_is_codes_table(conn)
+        rows = await fetch_with_coerced_params(
+            conn, "DELETE FROM is_codes WHERE id = $1 RETURNING id", [code_id]
+        )
+        if not rows:
+            raise HTTPException(status_code=404, detail="IS code not found")
+        return {"message": "IS code deleted", "id": code_id}
+
+# ============================================================================
 # Business Insights REST API Endpoint
 # ============================================================================
 
@@ -5506,6 +5626,33 @@ async def resolve_job_report_media(conn, job_id):
     return None, []
 
 
+async def resolve_sbc_setting_tables(conn) -> tuple:
+    """Fetches overburden_correction_data and bearing_capacity_factors_data from app_settings."""
+    overburden_rows = []
+    bcf_rows = []
+    try:
+        rows = await fetch_with_coerced_params(
+            conn,
+            "SELECT setting_key, setting_value FROM app_settings WHERE setting_key IN ($1, $2)",
+            ["overburden_correction_data", "bearing_capacity_factors_data"],
+        )
+        for r in rows or []:
+            key = r.get("setting_key")
+            raw = r.get("setting_value")
+            if not raw:
+                continue
+            parsed = json.loads(raw) if isinstance(raw, str) else raw
+            if not isinstance(parsed, list):
+                continue
+            if key == "overburden_correction_data":
+                overburden_rows = parsed
+            elif key == "bearing_capacity_factors_data":
+                bcf_rows = parsed
+    except Exception as e:
+        logger.warning(f"Could not fetch SBC setting tables from app_settings: {e}")
+    return overburden_rows, bcf_rows
+
+
 @app.post("/api/reports/generate", tags=["Test Reports"], summary="Generate PDF report from complete inputs")
 @app.post("/api/reports/generate-pdf", tags=["Test Reports"], summary="Generate PDF report alias")
 async def generate_report_endpoint(request: Request, payload: Dict[str, Any] = Body(...)):
@@ -5532,12 +5679,17 @@ async def generate_report_endpoint(request: Request, payload: Dict[str, Any] = B
                 getattr(request.state, "current_user", None),
             )
             db_site_layout, db_site_photos = await resolve_job_report_media(conn, job_id)
+            db_overburden_rows, db_bcf_rows = await resolve_sbc_setting_tables(conn)
         data["reportPreparedBy"] = prepared_by
         data["reportVerifiedBy"] = verified_by
         if db_site_layout:
             data["siteLayoutImage"] = db_site_layout
         if db_site_photos:
             data["sitePhotos"] = db_site_photos
+        if db_overburden_rows and not data.get("overburdenCorrectionData"):
+            data["overburdenCorrectionData"] = db_overburden_rows
+        if db_bcf_rows and not data.get("bearingCapacityFactorsData"):
+            data["bearingCapacityFactorsData"] = db_bcf_rows
         pdf_bytes = generate_report_pdf(data)
 
         raw_num = data.get("reportId") or data.get("report_number") or data.get("siteId") or "Report"
@@ -5586,12 +5738,17 @@ async def get_report_pdf_endpoint(report_id: int, request: Request):
             getattr(request.state, "current_user", None),
         )
         db_site_layout, db_site_photos = await resolve_job_report_media(conn, job_id)
+        db_overburden_rows, db_bcf_rows = await resolve_sbc_setting_tables(conn)
         content["reportPreparedBy"] = prepared_by
         content["reportVerifiedBy"] = verified_by
         if db_site_layout:
             content["siteLayoutImage"] = db_site_layout
         if db_site_photos:
             content["sitePhotos"] = db_site_photos
+        if db_overburden_rows and not content.get("overburdenCorrectionData"):
+            content["overburdenCorrectionData"] = db_overburden_rows
+        if db_bcf_rows and not content.get("bearingCapacityFactorsData"):
+            content["bearingCapacityFactorsData"] = db_bcf_rows
         pdf_bytes = generate_report_pdf(content)
         raw_num = report.get("report_number") or f"report_{report_id}"
         safe_num = re.sub(r"[^\w\-.]", "_", str(raw_num))
@@ -5635,12 +5792,17 @@ async def get_document_pdf_endpoint(doc_id: int, request: Request):
             getattr(request.state, "current_user", None),
         )
         db_site_layout, db_site_photos = await resolve_job_report_media(conn, job_id)
+        db_overburden_rows, db_bcf_rows = await resolve_sbc_setting_tables(conn)
         content["reportPreparedBy"] = prepared_by
         content["reportVerifiedBy"] = verified_by
         if db_site_layout:
             content["siteLayoutImage"] = db_site_layout
         if db_site_photos:
             content["sitePhotos"] = db_site_photos
+        if db_overburden_rows and not content.get("overburdenCorrectionData"):
+            content["overburdenCorrectionData"] = db_overburden_rows
+        if db_bcf_rows and not content.get("bearingCapacityFactorsData"):
+            content["bearingCapacityFactorsData"] = db_bcf_rows
         pdf_bytes = generate_report_pdf(content)
         raw_num = doc.get("quote_number") or f"doc_{doc_id}"
         safe_num = re.sub(r"[^\w\-.]", "_", str(raw_num))

@@ -16,7 +16,13 @@ import { safeFormatDate } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { X, Printer, Download, ExternalLink, Loader2, AlertTriangle, RefreshCw } from 'lucide-react';
 import { apiClient } from '@/lib/apiClient';
-import { buildReportPages, formatDisplayValue, formatKey } from '@/utils/reportPreviewUtils';
+import {
+  buildReportPages,
+  extractSbcDimensions,
+  formatDisplayValue,
+  formatKey,
+  isRockSbcEntry,
+} from '@/utils/reportPreviewUtils';
 import { A4_PRINT_PAGE_STYLE } from '@/utils/a4PrintStyles';
 import { useSettings } from '@/contexts/SettingsContext';
 import { computeSoilSbcValues, computeRockSbcValues } from '@/utils/sbcCalculators';
@@ -54,16 +60,16 @@ const formatReportDate = (dateStr, fallback = '-') => {
   if (!dateStr) return fallback;
   const raw = String(dateStr).trim();
   if (!raw) return fallback;
-  // Already dd-mm-yyyy
-  const dmyMatch = raw.match(/^(\d{2})-(\d{2})-(\d{4})$/);
-  if (dmyMatch) return raw;
-  // YYYY-MM-DD (avoid timezone shifts)
-  const ymdMatch = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (ymdMatch) return `${ymdMatch[3]}-${ymdMatch[2]}-${ymdMatch[1]}`;
+  // Already dd/mm/yyyy or dd-mm-yyyy
+  const dmyMatch = raw.match(/^(\d{2})[-/](\d{2})[-/](\d{4})$/);
+  if (dmyMatch) return `${dmyMatch[1]}/${dmyMatch[2]}/${dmyMatch[3]}`;
+  // YYYY-MM-DD or YYYY/MM/DD (avoid timezone shifts)
+  const ymdMatch = raw.match(/^(\d{4})[-/](\d{2})[-/](\d{2})/);
+  if (ymdMatch) return `${ymdMatch[3]}/${ymdMatch[2]}/${ymdMatch[1]}`;
   try {
     const d = new Date(raw);
     if (isNaN(d.getTime())) return raw;
-    return format(d, 'dd-MM-yyyy');
+    return format(d, 'dd/MM/yyyy');
   } catch (e) {
     return raw;
   }
@@ -96,7 +102,7 @@ const ReportFullHeader = ({ reportId, reportDate }) => (
       </p>
       <p className="text-gray-500 mt-1 text-xs">
         Date:{' '}
-        {formatReportDate(reportDate, format(new Date(), 'dd-MM-yyyy'))}
+        {formatReportDate(reportDate, format(new Date(), 'dd/MM/yyyy'))}
       </p>
     </div>
     <div className="w-[70%] min-w-0 shrink flex items-center gap-2 text-right">
@@ -389,14 +395,21 @@ const ProjectDetailsBlock = ({ data }) => {
                 <td className="border border-gray-400 px-1 py-1 font-semibold text-gray-900">
                   BH-{String(idx + 1).padStart(2, '0')}
                 </td>
-                {idx === 0 ? (
-                  <td
-                    className="border border-gray-400 px-2 py-1 text-gray-800 text-xs align-middle"
-                    rowSpan={numBoreholes}
-                  >
-                    {data.projectName || data.projectDetails || 'Project Site'}
-                  </td>
-                ) : null}
+                <td className="border border-gray-400 px-2 py-1 text-gray-800 text-xs align-middle">
+                  {(() => {
+                    const st = String(data.structureTypes?.[idx] ?? '').trim();
+                    const loc = String(data.locations?.[idx] ?? '').trim();
+                    if (st && loc) {
+                      return st.toLowerCase() === loc.toLowerCase() ? st : `${st} / ${loc}`;
+                    }
+                    if (st || loc) return st || loc;
+                    const proj = data.projectName || data.projectDetails || 'Project Site';
+                    const siteLoc = String(data.siteAddress || data.location || '')
+                      .split(',')[0]
+                      .trim();
+                    return siteLoc ? `${proj} / ${siteLoc}` : proj;
+                  })()}
+                </td>
                 <td className="border border-gray-400 px-1 py-1 text-gray-800">
                   {data.sbcDetails?.[idx]?.[0]?.boreholeRL
                     ? Number(data.sbcDetails[idx][0].boreholeRL).toFixed(3)
@@ -1446,43 +1459,66 @@ const SbcSummaryBlock = ({ rows, format, rlValuesNote, projectName, siteAddress 
 
   if (!rows || rows.length === 0) return null;
 
-  if (format === 'unified') {
-    const soilRows = rows
-      .map((d, bhIdx) => ({ d, bhIdx }))
-      .filter(
-        ({ d }) =>
-          d &&
-          (d.foundationType === 'Soil' || !d.foundationType || !!d.soilTypeInput || !!d.sbcShape)
-      );
-    const rockRows = rows
-      .map((d, bhIdx) => ({ d, bhIdx }))
-      .filter(({ d }) => d && (d.foundationType === 'Rock' || !!d.rockType || !!d.coreLength));
+  const formatDimsSentence = (dimLabels) => {
+    const unique = Array.from(new Set(dimLabels.filter(Boolean)));
+    if (unique.length === 0) return 'the respective foundation dimensions indicated above';
+    if (unique.length === 1) return unique[0];
+    if (unique.length === 2) return `${unique[0]} and ${unique[1]}`;
+    return `${unique.slice(0, -1).join(', ')}, and ${unique[unique.length - 1]}`;
+  };
 
-    const renderTable = (isRock, tableRows) => {
-      if (tableRows.length === 0) return null;
+  if (format === 'unified') {
+    // Group unified entries by (isRock, L, B): Soil groups first (asc L, B), then Rock groups (asc L, B)
+    const groupedMap = new Map();
+    rows.forEach((d, bhIdx) => {
+      if (!d) return;
+      const isRock = isRockSbcEntry(d, d.strata || d.rockType || '');
+      const dims = extractSbcDimensions(d);
+      const gKey = `${isRock ? 'rock' : 'soil'}|${dims.dimKey}`;
+      if (!groupedMap.has(gKey)) {
+        groupedMap.set(gKey, {
+          isRock,
+          L: dims.L,
+          B: dims.B,
+          dimLabel: dims.dimLabel,
+          items: [],
+        });
+      }
+      groupedMap.get(gKey).items.push({ d, bhIdx });
+    });
+
+    const orderedGroups = Array.from(groupedMap.values()).sort((a, b) => {
+      if (a.isRock !== b.isRock) return a.isRock ? 1 : -1;
+      if (a.L !== b.L) return a.L - b.L;
+      return a.B - b.B;
+    });
+
+    const consideredDims = orderedGroups.map((g) => g.dimLabel);
+
+    const renderUnifiedGroup = (group, groupIdx) => {
+      const { isRock, dimLabel, items } = group;
+      if (items.length === 0) return null;
+      const allowSettlementMm = items.some(
+        ({ d }) => String(d.sbcFootingType || '').trim().toLowerCase() === 'raft'
+      )
+        ? 50
+        : 25;
+
       return (
-        <div className="mb-6">
-          <h4 className="hidden text-xs font-bold text-gray-800 tracking-wide mb-2">
-            {/* {isRock ? 'Rock Foundation Parameters & SBC' : 'Soil Foundation Parameters & SBC'} */}
-            Foundation Type: {tableRows[0].d.footingType}
-          </h4>
-          <h5 className="hidden text-xs font-bold text-gray-800 tracking-wide mb-2">
-            {/* {isRock ? 'Rock Foundation Parameters & SBC' : 'Soil Foundation Parameters & SBC'} */}
-            Foundation Dimensions (L x B): {tableRows[0].d.lengthL} m × {tableRows[0].d.widthB} m
-          </h5>
+        <div className="mb-6" key={`unified-grp-${groupIdx}`}>
+          <p className="text-xs font-bold text-gray-800 leading-relaxed mb-2">
+            Foundation Dimensions (L × B): {dimLabel}
+          </p>
           <table className="w-full text-[9px] border-collapse border border-gray-400">
             <thead>
               <tr className="bg-[#f3f4f6]">
+                <th className="border border-gray-400 px-1 py-1 text-center font-bold">S. No</th>
                 <th className="border border-gray-400 px-1 py-1 text-center font-bold">
                   Type of Structure / Location
                 </th>
                 <th className="border border-gray-400 px-1 py-1 text-center font-bold">
                   Borehole No.
                 </th>
-                {/* {!isRock && <th className="border border-gray-400 px-1 py-1 text-center font-bold">Shape</th>} */}
-                {/* <th className="border border-gray-400 px-1 py-1 text-center font-bold">{isRock ? 'Rock Top/Bottom (m)' : 'Material'}</th> */}
-                {/* <th className="border border-gray-400 px-1 py-1 text-center font-bold">Width B (m)</th>
-                <th className="border border-gray-400 px-1 py-1 text-center font-bold">Length L (m)</th> */}
                 <th className="border border-gray-400 px-1 py-1 text-center font-bold">
                   Depth of Foundation (from E.G.L.) (m)
                 </th>
@@ -1497,69 +1533,56 @@ const SbcSummaryBlock = ({ rows, format, rlValuesNote, projectName, siteAddress 
                     Considered SPT-N Value
                   </th>
                 )}
-                {/* {!isRock && <th className="border border-gray-400 px-1 py-1 text-center font-bold">Cohesion C (kN/m2)</th>}
-                {!isRock && <th className="border border-gray-400 px-1 py-1 text-center font-bold">Angle Φ (deg)</th>} */}
                 <th className="border border-gray-400 px-1 py-1 text-center font-bold">
-                  SBC (kN/m2) (Shear Criteria)
+                  {isRock ? 'SBC (kN/m²)' : 'SBC (kN/m²) (Shear Criteria)'}
                 </th>
+                {!isRock && (
+                  <th className="border border-gray-400 px-1 py-1 text-center font-bold">
+                    Allowable Bearing Capacity (kN/m²) for {allowSettlementMm} mm settlement
+                  </th>
+                )}
                 <th className="border border-gray-400 px-1 py-1 text-center font-bold">
-                  Allowable Bearing Capacity (kN/m2) for settlement of 25mm
-                </th>
-                <th className="border border-gray-400 px-1 py-1 text-center font-bold">
-                  Recommended SBC for Design (kN/m2)
+                  Recommended SBC for Design (kN/m²)
                 </th>
               </tr>
             </thead>
             <tbody>
-              {tableRows.map(({ d, bhIdx }) => {
+              {items.map(({ d, bhIdx }, idx) => {
                 const computed = isRock
                   ? computeRockSbcValues(d)
                   : computeSoilSbcValues(d, settings);
+                const depthVal = parseFloat(d.sbcD || d.df || d.depthFromGL || 0);
+                const rlDisplay = (() => {
+                  if (isNaN(depthVal) || depthVal <= 0) return '-';
+                  if (rlValuesNote === 'R.L. Values are provided as furnished by the client.') {
+                    return d.boreholeRL
+                      ? (parseFloat(d.boreholeRL) - depthVal).toFixed(3)
+                      : 'Provided';
+                  }
+                  const baseRL = d.boreholeRL ? parseFloat(d.boreholeRL) : 100;
+                  return !isNaN(baseRL) ? (baseRL - depthVal).toFixed(3) : '-';
+                })();
 
                 return (
-                  <tr key={`unified-${bhIdx}`} className="border-b border-gray-300">
+                  <tr key={`unified-${groupIdx}-${bhIdx}`} className="border-b border-gray-300">
                     <td className="border border-gray-400 px-1 py-1 text-center font-bold text-gray-800">
-                      {isRock
-                        ? d.depthTop + '-' + d.depthBottom
-                        : d.sbcStructure || d.structure || '-'}
+                      {idx + 1}
+                    </td>
+                    <td className="border border-gray-400 px-1 py-1 text-center text-gray-800">
+                      {d.sbcStructure || d.structure || '-'}
                     </td>
                     <td className="border border-gray-400 px-1 py-1 text-center font-bold text-gray-800">
-                      BH-{bhIdx + 1}
+                      BH-{String(bhIdx + 1).padStart(2, '0')}
                     </td>
-                    {/* {!isRock && (
-                      <td className="border border-gray-400 px-1 py-1 text-center text-gray-800">
-                        {d.sbcShape || '-'}
-                      </td>
-                    )}
-                    <td className="border border-gray-400 px-1 py-1 text-center text-gray-800">
-                      {isRock ? `${d.depthTop || 0} - ${d.depthBottom || 0}` : d.soilTypeInput || '-'}
-                    </td>
-                    <td className="border border-gray-400 px-1 py-1 text-center text-gray-800">
-                      {d.sbcB || d.widthB || '-'}
-                    </td>
-                    <td className="border border-gray-400 px-1 py-1 text-center text-gray-800">
-                      {d.sbcL || d.lengthL || '-'}
-                    </td> */}
                     <td className="border border-gray-400 px-1 py-1 text-center text-gray-800">
                       {d.sbcD || d.df || '-'}
                     </td>
                     <td className="border border-gray-400 px-1 py-1 text-center text-gray-800">
-                      {(() => {
-                        const depth = parseFloat(d.sbcD || d.df || 0);
-                        if (rlValuesNote === 'R.L. Values are assumed.') {
-                          return !isNaN(depth) ? (100 - depth).toFixed(3) : '-';
-                        } else if (
-                          rlValuesNote === 'R.L. Values are provided as furnished by the client.'
-                        ) {
-                          return d.boreholeRL
-                            ? (parseFloat(d.boreholeRL) - (!isNaN(depth) ? depth : 0)).toFixed(3)
-                            : 'Provided';
-                        }
-                        return '-';
-                      })()}
+                      {rlDisplay}
                     </td>
                     <td className="border border-gray-400 px-1 py-1 text-center text-gray-800">
                       {(() => {
+                        if (d.strata) return d.strata;
                         if (isRock) return d.rockType || 'Rock';
                         const type = d.soilTypeInput || d.soilType || 'soil';
                         const labels = {
@@ -1582,25 +1605,17 @@ const SbcSummaryBlock = ({ rows, format, rlValuesNote, projectName, siteAddress 
                     </td>
                     {!isRock && (
                       <td className="border border-gray-400 px-1 py-1 text-center text-gray-800">
-                        {d.sbcN || '-'}
+                        {d.sbcN ? `N=${d.sbcN}` : '-'}
                       </td>
                     )}
-                    {/* {!isRock && (
-                      <td className="border border-gray-400 px-1 py-1 text-center text-gray-800">
-                        {d.sbcC || '-'}
-                      </td>
-                    )}
+                    <td className="border border-gray-400 px-1 py-1 text-center font-mono text-gray-800">
+                      {computed.computedQs != null ? Number(computed.computedQs).toFixed(1) : '-'}
+                    </td>
                     {!isRock && (
-                      <td className="border border-gray-400 px-1 py-1 text-center text-gray-800">
-                        {d.sbcPhi || '-'}
+                      <td className="border border-gray-400 px-1 py-1 text-center font-mono text-gray-800">
+                        {computed.computedQa != null ? Number(computed.computedQa).toFixed(1) : '-'}
                       </td>
-                    )} */}
-                    <td className="border border-gray-400 px-1 py-1 text-center font-mono text-gray-800">
-                      {computed.computedQs != null ? Number(computed.computedQs).toFixed(2) : '-'}
-                    </td>
-                    <td className="border border-gray-400 px-1 py-1 text-center font-mono text-gray-800">
-                      {computed.computedQa != null ? Number(computed.computedQa).toFixed(2) : '-'}
-                    </td>
+                    )}
                     <td className="border border-gray-400 px-1 py-1 text-center font-bold font-mono text-gray-900">
                       {computed.computedRecommendedSbc != null
                         ? Math.round(Number(computed.computedRecommendedSbc) / 5) * 5
@@ -1643,48 +1658,92 @@ const SbcSummaryBlock = ({ rows, format, rlValuesNote, projectName, siteAddress 
           have been arrived.
         </p>
 
-        {renderTable(false, soilRows)}
-        {renderTable(true, rockRows)}
+        <h4 className="text-xs font-bold text-blue-800 mb-3">
+          6.1 Foundation Type: Isolated (Open) Foundation
+        </h4>
+
+        {orderedGroups.map((group, idx) => renderUnifiedGroup(group, idx))}
 
         <div className="mt-3">
           <p className="text-xs font-bold text-gray-800 mb-1">Note:</p>
           <ol className="list-decimal list-inside space-y-1 text-xs text-gray-800 leading-relaxed">
             <li>
-              SBC (Shear Criteria) is computed using Terzaghi's general bearing capacity equation
-              with Meyerhof's bearing capacity factors (FOS = 3).
+              For the purpose of SBC calculations, foundation dimensions (L × B) of{' '}
+              {formatDimsSentence(consideredDims)} have been considered. A sample calculation is
+              provided in Annexure-III for reference.
             </li>
-            <li>Allowable BC for 25 mm settlement is computed using Teng's formula (IS:8009).</li>
-            <li>Recommended SBC = min(Shear Criteria, Settlement Criteria).</li>
+            <li>
+              For N &gt; 50, N value is restricted, and it is conservatively taken as 50 for the
+              purposes of design calculations.
+            </li>
+            <li>
+              If any variations are encountered beyond the termination depth during excavation,
+              further sampling and analysis are recommended.
+            </li>
           </ol>
         </div>
       </div>
     );
   }
 
-  // Legacy format block — group rows by footing entry index (0 = Footing Size 1,
-  // 1 = Footing Size 2, …) so each footing size gets its own table.
-
-  // Build a Map<entryIndex, row[]> preserving insertion order.
-  const footingGroups = new Map();
+  // Standard (2D) format — group rows by (isRock, L, B) so each distinct foundation size
+  // (e.g. 2.0 m × 2.0 m, 3.0 m × 3.0 m) and Rock strata gets its own table matching Master Copy.
+  const tableGroupsMap = new Map();
   rows.forEach((row) => {
-    const key = row.entryIndex ?? 0;
-    if (!footingGroups.has(key)) footingGroups.set(key, []);
-    footingGroups.get(key).push(row);
+    const isRock = Boolean(row.isRock);
+    const L = Number(row.footingLength) || 2.0;
+    const B = Number(row.width) || 2.0;
+    const dimKey = row.dimKey || `${L.toFixed(2)}x${B.toFixed(2)}`;
+    const dimLabel = row.dimLabel || `${L.toFixed(1)} m × ${B.toFixed(1)} m`;
+    const gKey = `${isRock ? 'rock' : 'soil'}|${dimKey}`;
+    if (!tableGroupsMap.has(gKey)) {
+      tableGroupsMap.set(gKey, {
+        gKey,
+        isRock,
+        L,
+        B,
+        dimLabel,
+        rows: [],
+      });
+    }
+    tableGroupsMap.get(gKey).rows.push(row);
   });
 
-  // Within each footing group, merge rows with the same structure/chainage for rowSpan.
-  const buildStructureGroups = (footingRows) => {
-    const out = [];
-    footingRows.forEach((row) => {
-      const last = out[out.length - 1];
-      if (last && last.structure === row.structure && last.chainage === row.chainage) {
-        last.entries.push(row);
-      } else {
-        out.push({ structure: row.structure, chainage: row.chainage, entries: [row] });
+  // Soil tables first (ascending L, B), then Rock tables (ascending L, B)
+  const orderedTableGroups = Array.from(tableGroupsMap.values()).sort((a, b) => {
+    if (a.isRock !== b.isRock) return a.isRock ? 1 : -1;
+    if (a.L !== b.L) return a.L - b.L;
+    return a.B - b.B;
+  });
+
+  // Within each table group, group rows by borehole (ascending bhIdx), sorted by depth ascending
+  const buildBoreholeGroups = (groupRows) => {
+    const bhMap = new Map();
+    groupRows.forEach((row) => {
+      const key = row.bhIdx ?? row.bhLabel;
+      if (!bhMap.has(key)) {
+        bhMap.set(key, {
+          bhIdx: row.bhIdx ?? 0,
+          bhLabel: row.bhLabel,
+          structure: row.structure,
+          chainage: row.chainage,
+          entries: [],
+        });
       }
+      const grp = bhMap.get(key);
+      if (!grp.structure && row.structure) grp.structure = row.structure;
+      if (!grp.chainage && row.chainage) grp.chainage = row.chainage;
+      grp.entries.push(row);
     });
-    return out;
+    return Array.from(bhMap.values())
+      .sort((a, b) => a.bhIdx - b.bhIdx)
+      .map((grp) => ({
+        ...grp,
+        entries: [...grp.entries].sort((x, y) => (x.depthNum ?? 0) - (y.depthNum ?? 0)),
+      }));
   };
+
+  const consideredDimLabels = orderedTableGroups.map((g) => g.dimLabel);
 
   return (
     <div className="mb-6">
@@ -1715,122 +1774,183 @@ const SbcSummaryBlock = ({ rows, format, rlValuesNote, projectName, siteAddress 
       </p>
 
       <h4 className="text-xs font-bold text-blue-800 mb-3">
-        Foundation Type: Isolated (Open) Foundation
+        6.1 Foundation Type: Isolated (Open) Foundation
       </h4>
 
-      {Array.from(footingGroups.entries()).map(([footingIdx, footingRows]) => {
-        const rep = footingRows[0];
-        const structureGroups = buildStructureGroups(footingRows);
+      {orderedTableGroups.map((group) => {
+        const bhGroups = buildBoreholeGroups(group.rows);
+        const allowSettlementMm = group.rows.some((r) => r.allowSettlementMm === 50) ? 50 : 25;
+        const tableHasSdwr = group.rows.some((r) =>
+          String(r.strata || '')
+            .toLowerCase()
+            .includes('sdwr')
+        );
+
         return (
-          <div className="mb-6" key={footingIdx}>
-            <p className="text-xs text-gray-800 leading-relaxed mb-2">
-              Foundation Dimensions (L × B):{' '}
-              <strong>
-                {rep.footingLength} m × {rep.width} m
-              </strong>{' '}
-              &nbsp;|&nbsp; Shape: <strong>{rep.shapeOfFooting}</strong>
+          <div className="mb-6" key={group.gKey}>
+            <p className="text-xs font-bold text-gray-800 leading-relaxed mb-2">
+              Foundation Dimensions (L × B): {group.dimLabel}
             </p>
 
-            <table className="w-full text-[9px] border-collapse border border-gray-400 mb-1">
-              <thead>
-                <tr className="bg-[#f3f4f6]">
-                  <th
-                    className="border border-gray-400 px-1 py-1 text-center font-bold align-middle"
-                    rowSpan={2}
-                  >
-                    S. No
-                  </th>
-                  <th
-                    className="border border-gray-400 px-1 py-1 text-center font-bold align-middle"
-                    rowSpan={2}
-                  >
-                    Type of Structure / Location
-                  </th>
-                  <th
-                    className="border border-gray-400 px-1 py-1 text-center font-bold align-middle"
-                    rowSpan={2}
-                  >
-                    Borehole No.
-                  </th>
-                  <th
-                    className="border border-gray-400 px-1 py-1 text-center font-bold align-middle"
-                    rowSpan={2}
-                  >
-                    Depth of Foundation (from E.G.L.) (m)
-                  </th>
-                  <th
-                    className="border border-gray-400 px-1 py-1 text-center font-bold align-middle"
-                    rowSpan={2}
-                  >
-                    Foundation RL (from E.G.L.) (m)
-                  </th>
-                  <th
-                    className="border border-gray-400 px-1 py-1 text-center font-bold align-middle"
-                    rowSpan={2}
-                  >
-                    Strata Description
-                  </th>
-                  <th
-                    className="border border-gray-400 px-1 py-1 text-center font-bold align-middle"
-                    rowSpan={2}
-                  >
-                    Considered SPT-N Value
-                  </th>
-                  <th
-                    className="border border-gray-400 px-1 py-1 text-center font-bold"
-                    colSpan={3}
-                  >
-                    Bearing Capacity (kN/m²)
-                  </th>
-                </tr>
-                <tr className="bg-[#f3f4f6]">
-                  <th className="border border-gray-400 px-1 py-1 text-center font-bold">
-                    SBC
-                    <br />
-                    (Shear Criteria)
-                  </th>
-                  <th className="border border-gray-400 px-1 py-1 text-center font-bold">
-                    Allowable BC for Settlement of 25mm
-                  </th>
-                  <th className="border border-gray-400 px-1 py-1 text-center font-bold">
-                    Recommended SBC for Design
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {(() => {
-                  let sNo = 1;
-                  return structureGroups.map((group, gi) => {
-                    const currentSNo = sNo++;
-                    return group.entries.map((row, ei) => (
+            {group.isRock ? (
+              <table className="w-full text-[9px] border-collapse border border-gray-400 mb-1">
+                <thead>
+                  <tr className="bg-[#f3f4f6]">
+                    <th className="border border-gray-400 px-1 py-1 text-center font-bold align-middle">
+                      S. No
+                    </th>
+                    <th className="border border-gray-400 px-1 py-1 text-center font-bold align-middle">
+                      Type of Structure / Location
+                    </th>
+                    <th className="border border-gray-400 px-1 py-1 text-center font-bold align-middle">
+                      Borehole No.
+                    </th>
+                    <th className="border border-gray-400 px-1 py-1 text-center font-bold align-middle">
+                      Depth of Foundation (from E.G.L.) (m)
+                    </th>
+                    <th className="border border-gray-400 px-1 py-1 text-center font-bold align-middle">
+                      R.L. of Foundation (from E.G.L.) (m)
+                    </th>
+                    <th className="border border-gray-400 px-1 py-1 text-center font-bold align-middle">
+                      Strata Description
+                    </th>
+                    <th className="border border-gray-400 px-1 py-1 text-center font-bold align-middle">
+                      SBC (kN/m²)
+                    </th>
+                    <th className="border border-gray-400 px-1 py-1 text-center font-bold align-middle">
+                      Recommended SBC for Design (kN/m²)
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {bhGroups.map((bhGroup, gi) =>
+                    bhGroup.entries.map((row, ei) => (
                       <tr key={`${gi}-${ei}`} className="border-b border-gray-300">
                         {ei === 0 && (
                           <td
                             className="border border-gray-400 px-1 py-1 text-center font-bold align-middle text-gray-800"
-                            rowSpan={group.entries.length}
+                            rowSpan={bhGroup.entries.length}
                           >
-                            {currentSNo}
+                            {gi + 1}
                           </td>
                         )}
                         {ei === 0 && (
                           <td
-                            className="border border-gray-400 px-1 py-1 align-middle text-gray-800"
-                            rowSpan={group.entries.length}
+                            className="border border-gray-400 px-1 py-1 text-center align-middle text-gray-800"
+                            rowSpan={bhGroup.entries.length}
                           >
-                            {group.structure !== '-' ? group.structure : ''}
-                            {group.chainage && group.chainage !== '-' ? ` / ${group.chainage}` : ''}
+                            {bhGroup.structure && bhGroup.structure !== '-'
+                              ? bhGroup.structure
+                              : ''}
+                            {bhGroup.chainage && bhGroup.chainage !== '-'
+                              ? `${bhGroup.structure && bhGroup.structure !== '-' ? ' / ' : ''}${bhGroup.chainage}`
+                              : ''}
                           </td>
                         )}
-                        <td className="border border-gray-400 px-1 py-1 text-center text-gray-800">
-                          <span className="font-bold">{row.bhLabel}</span>
-                        </td>
+                        {ei === 0 && (
+                          <td
+                            className="border border-gray-400 px-1 py-1 text-center font-bold align-middle text-gray-800"
+                            rowSpan={bhGroup.entries.length}
+                          >
+                            {bhGroup.bhLabel}
+                          </td>
+                        )}
                         <td className="border border-gray-400 px-1 py-1 text-center text-gray-800">
                           {row.depthFromGL}
                         </td>
                         <td className="border border-gray-400 px-1 py-1 text-center text-gray-800">
                           {row.foundationRL}
                         </td>
-                        <td className="border border-gray-400 px-1 py-1 text-gray-800">
+                        <td className="border border-gray-400 px-1 py-1 text-center text-gray-800">
+                          {row.strata}
+                        </td>
+                        <td className="border border-gray-400 px-1 py-1 text-center text-gray-800">
+                          {row.sbcShear}
+                        </td>
+                        <td className="border border-gray-400 px-1 py-1 text-center font-bold text-gray-900">
+                          {row.recommended}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            ) : (
+              <table className="w-full text-[9px] border-collapse border border-gray-400 mb-1">
+                <thead>
+                  <tr className="bg-[#f3f4f6]">
+                    <th className="border border-gray-400 px-1 py-1 text-center font-bold align-middle">
+                      S. No
+                    </th>
+                    <th className="border border-gray-400 px-1 py-1 text-center font-bold align-middle">
+                      Type of Structure / Location
+                    </th>
+                    <th className="border border-gray-400 px-1 py-1 text-center font-bold align-middle">
+                      Borehole No.
+                    </th>
+                    <th className="border border-gray-400 px-1 py-1 text-center font-bold align-middle">
+                      Depth of Foundation (from E.G.L.) (m)
+                    </th>
+                    <th className="border border-gray-400 px-1 py-1 text-center font-bold align-middle">
+                      R.L. of Foundation (from E.G.L.) (m)
+                    </th>
+                    <th className="border border-gray-400 px-1 py-1 text-center font-bold align-middle">
+                      Strata Description
+                    </th>
+                    <th className="border border-gray-400 px-1 py-1 text-center font-bold align-middle">
+                      Considered SPT-N Value
+                    </th>
+                    <th className="border border-gray-400 px-1 py-1 text-center font-bold align-middle">
+                      SBC (kN/m²) (Shear Criteria)
+                    </th>
+                    <th className="border border-gray-400 px-1 py-1 text-center font-bold align-middle">
+                      Allowable Bearing Capacity (kN/m²) for {allowSettlementMm} mm settlement
+                    </th>
+                    <th className="border border-gray-400 px-1 py-1 text-center font-bold align-middle">
+                      Recommended SBC for Design (kN/m²)
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {bhGroups.map((bhGroup, gi) =>
+                    bhGroup.entries.map((row, ei) => (
+                      <tr key={`${gi}-${ei}`} className="border-b border-gray-300">
+                        {ei === 0 && (
+                          <td
+                            className="border border-gray-400 px-1 py-1 text-center font-bold align-middle text-gray-800"
+                            rowSpan={bhGroup.entries.length}
+                          >
+                            {gi + 1}
+                          </td>
+                        )}
+                        {ei === 0 && (
+                          <td
+                            className="border border-gray-400 px-1 py-1 text-center align-middle text-gray-800"
+                            rowSpan={bhGroup.entries.length}
+                          >
+                            {bhGroup.structure && bhGroup.structure !== '-'
+                              ? bhGroup.structure
+                              : ''}
+                            {bhGroup.chainage && bhGroup.chainage !== '-'
+                              ? `${bhGroup.structure && bhGroup.structure !== '-' ? ' / ' : ''}${bhGroup.chainage}`
+                              : ''}
+                          </td>
+                        )}
+                        {ei === 0 && (
+                          <td
+                            className="border border-gray-400 px-1 py-1 text-center font-bold align-middle text-gray-800"
+                            rowSpan={bhGroup.entries.length}
+                          >
+                            {bhGroup.bhLabel}
+                          </td>
+                        )}
+                        <td className="border border-gray-400 px-1 py-1 text-center text-gray-800">
+                          {row.depthFromGL}
+                        </td>
+                        <td className="border border-gray-400 px-1 py-1 text-center text-gray-800">
+                          {row.foundationRL}
+                        </td>
+                        <td className="border border-gray-400 px-1 py-1 text-center text-gray-800">
                           {row.strata}
                         </td>
                         <td className="border border-gray-400 px-1 py-1 text-center text-gray-800">
@@ -1846,11 +1966,16 @@ const SbcSummaryBlock = ({ rows, format, rlValuesNote, projectName, siteAddress 
                           {row.recommended}
                         </td>
                       </tr>
-                    ));
-                  });
-                })()}
-              </tbody>
-            </table>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            )}
+            {tableHasSdwr && (
+              <p className="text-[9px] text-gray-600 italic mt-0.5">
+                *SDWR = Soft Disintegrated Weathered Rock
+              </p>
+            )}
           </div>
         );
       })}
@@ -1859,20 +1984,18 @@ const SbcSummaryBlock = ({ rows, format, rlValuesNote, projectName, siteAddress 
         <p className="text-xs font-bold text-gray-800 mb-1">Note:</p>
         <ol className="list-decimal list-inside space-y-1 text-xs text-gray-800 leading-relaxed">
           <li>
-            For the purpose of SBC calculations, the respective foundation dimensions and shapes
-            indicated in the tables above have been considered. A sample calculation is provided in
-            the Annexure for reference.
+            For the purpose of SBC calculations, foundation dimensions (L × B) of{' '}
+            {formatDimsSentence(consideredDimLabels)} have been considered for Isolated (open)
+            foundation. A sample calculation is provided in Annexure-III for reference.
           </li>
           <li>
-            For N &gt; 50, the N value is restricted and conservatively taken as 50 for design
-            calculations. Beyond the borehole termination depth, it is assumed that the same soil
-            strata continue. This assumption has been applied for the purpose of this analysis.
+            For N &gt; 50, N value is restricted, and it is conservatively taken as 50 for the
+            purposes of design calculations.
           </li>
           <li>
-            SBC (Shear Criteria) is computed using Terzaghi&apos;s general bearing capacity equation
-            with Meyerhof&apos;s bearing capacity factors (FOS = 3). Allowable BC for 25 mm
-            settlement is computed using Teng&apos;s formula (IS:8009). Recommended SBC = min(Shear
-            Criteria, Settlement Criteria).
+            Beyond the termination depth of each borehole, it is assumed that the same soil strata
+            encountered continue. If any variations are encountered beyond the termination depth
+            during excavation, further sampling and analysis are recommended.
           </li>
         </ol>
       </div>
@@ -1938,7 +2061,7 @@ const TocBlock = ({ title, sections }) => (
 );
 
 const CoverPageBlock = ({ data }) => {
-  const safeFormatDate = (dateStr) => formatReportDate(dateStr, format(new Date(), 'dd-MM-yyyy'));
+  const safeFormatDate = (dateStr) => formatReportDate(dateStr, format(new Date(), 'dd/MM/yyyy'));
 
   return (
     <div className="flex flex-col justify-between h-full w-full py-0 text-center">
@@ -1977,9 +2100,8 @@ const CoverPageBlock = ({ data }) => {
             Our Services:
           </p>
           <p className="leading-relaxed px-4 text-center">
-            Geo-Technical Investigation, Construction & Highway Material Testing Laboratory,
-            Structural Health Assessment / Stability, Non-Destructive Testing (NDT), Restoration &
-            Rehabilitation, Project Management Consultancy & Third-Party Inspection.
+            Soil Testing (Geotechnical Investigation), Construction & Highway Material Testing
+            (Physical & Chemical), Non-Destructive Testing (NDT) & Third party Inspection.
           </p>
           <p className="text-gray-500 pt-1 text-center">
             <span className="font-bold">Address:</span> "Shivaganga Arcade", B35/130, 6th Cross, 6th

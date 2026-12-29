@@ -12,6 +12,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Checkbox } from '@/components/ui/checkbox';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs.jsx';
 import {
   AlertDialog,
@@ -51,6 +52,7 @@ import LabCbrModal from './LabCbrModal';
 import PointLoadIndexModal from './PointLoadIndexModal';
 import RockUcsModal from './RockUcsModal';
 import DirectShearTestSection from './DirectShearTestSection';
+import IsCodesUsedSection from './IsCodesUsedSection';
 import { createDefaultDirectShearSample } from '@/utils/directShearCalculation';
 
 /**
@@ -433,6 +435,7 @@ export default function GeotechTestForm({
   const initialMaxDepths = value?.maxDepths || [];
 
   const formData = {
+    isCodes: Array.isArray(value?.isCodes) ? value.isCodes : [],
     boreholeLogs: initialBoreholeLogs,
     maxDepths: initialMaxDepths,
     latitudes: value?.latitudes || [],
@@ -1770,6 +1773,11 @@ export default function GeotechTestForm({
         />
       )}
 
+      <IsCodesUsedSection
+        value={formData.isCodes}
+        onChange={(nextIsCodes) => setFormData({ ...formData, isCodes: nextIsCodes })}
+      />
+
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
         <TabsList className="bg-white rounded-lg p-1 shadow-sm mb-4 flex flex-wrap h-auto gap-1">
           {(!enabledForms || enabledForms.includes('borehole')) && (
@@ -2504,137 +2512,239 @@ export default function GeotechTestForm({
           </div>
 
           {/* SBC DETAILS SECTION */}
-          <div className="bg-gray-50/30 p-4 rounded-xl border border-gray-100">
-            <h3 className="text-md font-bold text-gray-800 mb-1 pb-1 flex items-center gap-2">
-              <LandPlot className="w-4 h-4 text-primary" />
-              SBC Details
-            </h3>
-            <p className="text-[11px] text-gray-500 mb-4 italic">
-              Input Safe Bearing Capacity (SBC) values for foundation design at specific borehole
-              depths.
-            </p>
-            <div className="space-y-4">
-              {formData.boreholeLogs.map((_, boreholeIndex) => {
-                const sbcEntries = formData.sbcDetails[boreholeIndex] || [{}];
-                return (
-                  <div
-                    key={boreholeIndex}
-                    className="bg-white dark:bg-gray-800 p-4 rounded-xl border border-gray-200 dark:border-gray-700 shadow-sm space-y-4"
+          {(() => {
+            const selectedSampleRefs = [];
+            (formData.sbcDetails || []).forEach((bhEntries, bIdx) => {
+              const list = Array.isArray(bhEntries) ? bhEntries : [bhEntries];
+              list.forEach((entry, eIdx) => {
+                if (entry && entry.includeInSampleCalc) {
+                  const depthRaw = entry.sbcD ?? entry.df ?? entry.depthFromGL ?? '';
+                  const depthPart = depthRaw !== '' ? ` @ ${depthRaw} m` : ` (#${eIdx + 1})`;
+                  selectedSampleRefs.push(`BH-${String(bIdx + 1).padStart(2, '0')}${depthPart}`);
+                }
+              });
+            });
+
+            return (
+              <div className="bg-gray-50/30 p-4 rounded-xl border border-gray-100">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1 pb-1">
+                  <h3 className="text-md font-bold text-gray-800 dark:text-foreground flex items-center gap-2">
+                    <LandPlot className="w-4 h-4 text-primary" />
+                    SBC Details
+                  </h3>
+                  <span
+                    className={`text-[11px] font-medium px-2.5 py-0.5 rounded-full border ${
+                      selectedSampleRefs.length > 0
+                        ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                        : 'bg-gray-100 dark:bg-muted text-gray-500 dark:text-muted-foreground border-gray-200 dark:border-border'
+                    }`}
                   >
-                    <h4 className="text-sm font-bold text-gray-800 dark:text-gray-100 pb-2 border-b dark:border-gray-700">
-                      SBC - BH {boreholeIndex + 1}
-                    </h4>
-
-                    <div className="space-y-6">
-                      {sbcEntries.map((sbcVal, entryIndex) => {
-                        const categoryLower = materialCategory?.toLowerCase().trim();
-                        const type =
-                          categoryLower === 'rock'
-                            ? 'Rock'
-                            : categoryLower === 'soil'
-                              ? 'Soil'
-                              : sbcVal.foundationType || 'Soil';
-
-                        return (
-                          <div
-                            key={entryIndex}
-                            className="p-4 border border-gray-200 dark:border-gray-600 rounded-xl bg-gray-50/30 dark:bg-gray-700/40 relative space-y-4"
-                          >
-                            <div className="flex justify-between items-center">
-                              <span className="text-xs font-bold text-gray-700 dark:text-gray-300">
-                                SBC - BH {boreholeIndex + 1} - Footing Size {entryIndex + 1}
-                              </span>
-                              {sbcEntries.length > 1 && (
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="icon"
-                                  onClick={() => removeSbcEntry(boreholeIndex, entryIndex)}
-                                  className="text-red-500 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-900/30 h-8 w-8 rounded-lg"
-                                  title="Remove this footing size entry"
-                                >
-                                  <Trash2 className="w-4 h-4" />
-                                </Button>
-                              )}
-                            </div>
-
-                            {categoryLower === 'soil and rock' && (
-                              <div className="flex items-center gap-4 bg-gray-50/50 dark:bg-gray-700/50 p-2 rounded-lg border border-gray-100 dark:border-gray-600">
-                                <Label className="text-xs font-bold text-gray-600 dark:text-gray-400 uppercase">
-                                  Foundation Material
-                                </Label>
-                                <Select
-                                  value={type}
-                                  onValueChange={(val) =>
-                                    handleSbcChange(boreholeIndex, entryIndex, null, {
-                                      ...sbcVal,
-                                      foundationType: val,
-                                    })
-                                  }
-                                >
-                                  <SelectTrigger className="w-[180px] h-8 text-xs bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-600 dark:text-gray-200">
-                                    <SelectValue placeholder="Select Material" />
-                                  </SelectTrigger>
-                                  <SelectContent>
-                                    <SelectItem value="Soil" className="text-xs">
-                                      Soil
-                                    </SelectItem>
-                                    <SelectItem value="Rock" className="text-xs">
-                                      Rock
-                                    </SelectItem>
-                                  </SelectContent>
-                                </Select>
-                              </div>
-                            )}
-
-                            {type === 'Rock' ? (
-                              <GeotechRockSbcDetails
-                                value={sbcVal}
-                                onChange={(newVal) =>
-                                  handleSbcChange(boreholeIndex, entryIndex, null, {
-                                    ...newVal,
-                                    foundationType: type,
-                                  })
-                                }
-                              />
-                            ) : (
-                              <GeotechSoilSbcDetails
-                                value={sbcVal}
-                                onChange={(newVal) =>
-                                  handleSbcChange(boreholeIndex, entryIndex, null, {
-                                    ...newVal,
-                                    foundationType: type,
-                                  })
-                                }
-                              />
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-
-                    <div className="pt-2 flex justify-start">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => addSbcEntry(boreholeIndex)}
-                        className="text-primary hover:bg-primary/5 border-primary/20"
-                        title="Add a new footing size recommendation for this borehole"
-                      >
-                        <Plus className="w-4 h-4 mr-2" /> Add Footing Size
-                      </Button>
-                    </div>
-                  </div>
-                );
-              })}
-              {formData.boreholeLogs.length === 0 && (
-                <div className="bg-white dark:bg-gray-800 p-8 rounded-xl border border-gray-200 dark:border-gray-700 text-center text-gray-500 dark:text-gray-400 italic">
-                  Add a borehole to enter SBC details.
+                    {selectedSampleRefs.length > 0
+                      ? `Annexure-III Sample Calculations (${selectedSampleRefs.length}): ${selectedSampleRefs.join(', ')}`
+                      : 'Annexure-III Sample Calculation: Defaults to BH-01 (1st entry) if none selected'}
+                  </span>
                 </div>
-              )}
-            </div>
-          </div>
+                <p className="text-[11px] text-gray-500 mb-4 italic">
+                  Input Safe Bearing Capacity (SBC) values for foundation design at specific
+                  borehole depths. Tick &ldquo;Include in Sample Calculations&rdquo; on one or more
+                  entries to display them in Annexure-III of the report.
+                </p>
+                <div className="space-y-4">
+                  {formData.boreholeLogs.map((_, boreholeIndex) => {
+                    const sbcEntries = formData.sbcDetails[boreholeIndex] || [{}];
+                    const selectedInBhCount = sbcEntries.filter(
+                      (entry) => entry && entry.includeInSampleCalc
+                    ).length;
+
+                    return (
+                      <div
+                        key={boreholeIndex}
+                        className="bg-white dark:bg-gray-800 p-4 rounded-xl border border-gray-200 dark:border-gray-700 shadow-sm space-y-4"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b dark:border-gray-700">
+                          <h4 className="text-sm font-bold text-gray-800 dark:text-gray-100">
+                            SBC - BH {boreholeIndex + 1}
+                          </h4>
+                          {selectedInBhCount > 0 && (
+                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+                              {selectedInBhCount} selected for sample calculation
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="space-y-6">
+                          {sbcEntries.map((sbcVal, entryIndex) => {
+                            const categoryLower = materialCategory?.toLowerCase().trim();
+                            const type =
+                              categoryLower === 'rock'
+                                ? 'Rock'
+                                : categoryLower === 'soil'
+                                  ? 'Soil'
+                                  : sbcVal.foundationType || 'Soil';
+                            const isSelectedForSample = Boolean(sbcVal?.includeInSampleCalc);
+                            const depthDisp = sbcVal?.sbcD ?? sbcVal?.df ?? '';
+                            const bDisp = sbcVal?.sbcB ?? sbcVal?.widthB ?? '';
+                            const lDisp =
+                              sbcVal?.sbcShape === 'square' || sbcVal?.sbcShape === 'circle'
+                                ? bDisp
+                                : (sbcVal?.sbcL ?? sbcVal?.lengthL ?? bDisp);
+                            const checkboxId = `sbc-sample-calc-${boreholeIndex}-${entryIndex}`;
+
+                            return (
+                              <div
+                                key={entryIndex}
+                                className={`p-4 border rounded-xl relative space-y-4 transition-colors ${
+                                  isSelectedForSample
+                                    ? 'border-emerald-500/50 bg-emerald-50/20 dark:bg-emerald-950/10'
+                                    : 'border-gray-200 dark:border-gray-600 bg-gray-50/30 dark:bg-gray-700/40'
+                                }`}
+                              >
+                                <div className="flex flex-wrap justify-between items-center gap-2">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="text-xs font-bold text-gray-700 dark:text-gray-300">
+                                      SBC - BH {boreholeIndex + 1} - Footing Size {entryIndex + 1}
+                                    </span>
+                                    {depthDisp !== '' && (
+                                      <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300">
+                                        D = {depthDisp} m
+                                      </span>
+                                    )}
+                                    {bDisp !== '' && (
+                                      <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300">
+                                        {lDisp || bDisp} × {bDisp} m
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  <div className="flex items-center gap-2">
+                                    <Tooltip>
+                                      <TooltipTrigger asChild>
+                                        <label
+                                          htmlFor={checkboxId}
+                                          className={`inline-flex items-center gap-2 px-2.5 py-1 rounded-lg border text-xs font-medium cursor-pointer select-none transition-colors ${
+                                            isSelectedForSample
+                                              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-800 dark:text-emerald-200'
+                                              : 'bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-600 text-gray-600 dark:text-gray-300 hover:border-primary/40'
+                                          }`}
+                                        >
+                                          <Checkbox
+                                            id={checkboxId}
+                                            checked={isSelectedForSample}
+                                            onCheckedChange={(checked) =>
+                                              handleSbcChange(
+                                                boreholeIndex,
+                                                entryIndex,
+                                                'includeInSampleCalc',
+                                                Boolean(checked)
+                                              )
+                                            }
+                                          />
+                                          <span>Include in Sample Calculations</span>
+                                        </label>
+                                      </TooltipTrigger>
+                                      <TooltipContent className="bg-gray-900 text-white border-gray-800 max-w-xs">
+                                        <p className="text-xs">
+                                          Include this borehole and depth entry in Annexure-III
+                                          (Sample Calculations) of the generated report. Multiple
+                                          entries can be selected.
+                                        </p>
+                                      </TooltipContent>
+                                    </Tooltip>
+
+                                    {sbcEntries.length > 1 && (
+                                      <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="icon"
+                                        onClick={() => removeSbcEntry(boreholeIndex, entryIndex)}
+                                        className="text-red-500 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-900/30 h-8 w-8 rounded-lg"
+                                        title="Remove this footing size entry"
+                                      >
+                                        <Trash2 className="w-4 h-4" />
+                                      </Button>
+                                    )}
+                                  </div>
+                                </div>
+
+                                {categoryLower === 'soil and rock' && (
+                                  <div className="flex items-center gap-4 bg-gray-50/50 dark:bg-gray-700/50 p-2 rounded-lg border border-gray-100 dark:border-gray-600">
+                                    <Label className="text-xs font-bold text-gray-600 dark:text-gray-400 uppercase">
+                                      Foundation Material
+                                    </Label>
+                                    <Select
+                                      value={type}
+                                      onValueChange={(val) =>
+                                        handleSbcChange(boreholeIndex, entryIndex, null, {
+                                          ...sbcVal,
+                                          foundationType: val,
+                                        })
+                                      }
+                                    >
+                                      <SelectTrigger className="w-[180px] h-8 text-xs bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-600 dark:text-gray-200">
+                                        <SelectValue placeholder="Select Material" />
+                                      </SelectTrigger>
+                                      <SelectContent>
+                                        <SelectItem value="Soil" className="text-xs">
+                                          Soil
+                                        </SelectItem>
+                                        <SelectItem value="Rock" className="text-xs">
+                                          Rock
+                                        </SelectItem>
+                                      </SelectContent>
+                                    </Select>
+                                  </div>
+                                )}
+
+                                {type === 'Rock' ? (
+                                  <GeotechRockSbcDetails
+                                    value={sbcVal}
+                                    onChange={(newVal) =>
+                                      handleSbcChange(boreholeIndex, entryIndex, null, {
+                                        ...newVal,
+                                        foundationType: type,
+                                      })
+                                    }
+                                  />
+                                ) : (
+                                  <GeotechSoilSbcDetails
+                                    value={sbcVal}
+                                    onChange={(newVal) =>
+                                      handleSbcChange(boreholeIndex, entryIndex, null, {
+                                        ...newVal,
+                                        foundationType: type,
+                                      })
+                                    }
+                                  />
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        <div className="pt-2 flex justify-start">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => addSbcEntry(boreholeIndex)}
+                            className="text-primary hover:bg-primary/5 border-primary/20"
+                            title="Add a new footing size recommendation for this borehole"
+                          >
+                            <Plus className="w-4 h-4 mr-2" /> Add Footing Size
+                          </Button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                  {formData.boreholeLogs.length === 0 && (
+                    <div className="bg-white dark:bg-gray-800 p-8 rounded-xl border border-gray-200 dark:border-gray-700 text-center text-gray-500 dark:text-gray-400 italic">
+                      Add a borehole to enter SBC details.
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
         </TabsContent>
 
 

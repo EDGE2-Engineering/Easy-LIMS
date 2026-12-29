@@ -33,11 +33,13 @@ import {
   Truck,
   Scale,
   Mail,
+  BookOpen,
 } from 'lucide-react';
 
 import { TransformWrapper, TransformComponent } from 'react-zoom-pan-pinch';
 import AdminUnitTypesManager from './AdminUnitTypesManager';
 import AdminHSNCodesManager from './AdminHSNCodesManager';
+import AdminISCodesManager from './AdminISCodesManager';
 import AdminSettingsManager from './AdminSettingsManager';
 import AdminCompactionSettingsManager from './AdminCompactionSettingsManager';
 import AdminTermsManager from './AdminTermsManager';
@@ -60,6 +62,7 @@ import { useAuth } from '@/contexts/AuthContext';
 const TAB_COMPONENTS = {
   unit_types: <AdminUnitTypesManager />,
   hsn_codes: <AdminHSNCodesManager />,
+  is_codes: <AdminISCodesManager />,
   terms: <AdminTermsManager />,
   technicals: <AdminTechnicalsManager />,
   payment_terms: <AdminPaymentTermsManager />,
@@ -153,6 +156,22 @@ const AdminSystemSettings = ({ id }) => {
                 </TooltipTrigger>
                 <TooltipContent className="bg-gray-900 text-white border-gray-800">
                   <p className="text-xs">Manage HSN and SAC codes for GST billing</p>
+                </TooltipContent>
+              </Tooltip>
+            </TabsTrigger>
+
+            <TabsTrigger
+              value="is_codes"
+              className="px-2 py-2 rounded-lg data-[state=active]:bg-primary data-[state=active]:text-white transition-all flex items-center gap-2"
+            >
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <div className="flex items-center gap-2">
+                    <BookOpen className="w-4 h-4" /> IS Codes
+                  </div>
+                </TooltipTrigger>
+                <TooltipContent className="bg-gray-900 text-white border-gray-800">
+                  <p className="text-xs">Manage Indian Standard (IS) codes for reports</p>
                 </TooltipContent>
               </Tooltip>
             </TabsTrigger>
@@ -385,6 +404,13 @@ const AdminSystemSettings = ({ id }) => {
           className="focus-visible:outline-none animate-in fade-in slide-in-from-bottom-2 duration-300"
         >
           <AdminHSNCodesManager />
+        </TabsContent>
+
+        <TabsContent
+          value="is_codes"
+          className="focus-visible:outline-none animate-in fade-in slide-in-from-bottom-2 duration-300"
+        >
+          <AdminISCodesManager />
         </TabsContent>
 
         <TabsContent

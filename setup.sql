@@ -130,3 +130,13 @@ CREATE INDEX IF NOT EXISTS idx_jobs_is_nabl_project ON jobs(is_nabl_project);
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS site_layout_image TEXT;
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS site_photos JSONB DEFAULT '[]'::jsonb;
 
+-- 11. IS Codes Table
+CREATE TABLE IF NOT EXISTS is_codes (
+    id SERIAL PRIMARY KEY,
+    code TEXT NOT NULL,
+    description TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_is_codes_code_lower ON is_codes (LOWER(code));
+

@@ -956,6 +956,27 @@ const JobsManager = ({ id }) => {
         ...(geotechData
           ? {
               ...geotechData,
+              isCodes:
+                Array.isArray(geotechData.isCodes) && geotechData.isCodes.length > 0
+                  ? geotechData.isCodes
+                  : existingContent.isCodes || [
+                      { key: 'Natural water content', value: 'IS:2720 - (Part 2) - 1973' },
+                      { key: 'Grain size analysis', value: 'IS:2720 - (Part 4) - 1985' },
+                      { key: 'Atterberg Limits', value: 'IS:2720 - (Part 5) - 1985' },
+                      { key: 'Field density', value: 'IS:2720 - (Part 10) - 1993' },
+                      { key: 'Specific Gravity', value: 'IS:2720 - (Part 3) - 1980' },
+                      { key: 'Standard penetration test (SPT)', value: 'IS:2131 - 1981' },
+                      { key: 'Shear strength parameters', value: 'IS:2720 - (Part 13) - 1986' },
+                      { key: 'Free Swell Index', value: 'IS:2720 - (Part 40) - 1977' },
+                      {
+                        key: 'Chemical Analysis',
+                        value: 'IS:2720 - (Part 26) - 1987 & (Part 27) - 1977',
+                      },
+                    ],
+              selectedIsCodes:
+                Array.isArray(geotechData.isCodes) && geotechData.isCodes.length > 0
+                  ? geotechData.isCodes
+                  : existingContent.selectedIsCodes || [],
               maxDepths: geotechData.maxDepths?.length
                 ? geotechData.maxDepths
                 : existingContent.maxDepths || [],

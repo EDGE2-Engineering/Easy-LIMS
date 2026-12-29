@@ -9,6 +9,7 @@ import { ClientsProvider } from '@/contexts/ClientsContext';
 import { SettingsProvider } from '@/contexts/SettingsContext';
 import { UnitTypesProvider } from '@/contexts/UnitTypesContext';
 import { HSNCodesProvider } from '@/contexts/HSNCodesContext';
+import { ISCodesProvider } from '@/contexts/ISCodesContext';
 import { TermsAndConditionsProvider } from '@/contexts/TermsAndConditionsContext';
 import { TechnicalsProvider } from '@/contexts/TechnicalsContext';
 import { PaymentTermsProvider } from '@/contexts/PaymentTermsContext';
@@ -177,7 +178,8 @@ function App() {
                         <SettingsProvider>
                           <UnitTypesProvider>
                             <HSNCodesProvider>
-                              <MaterialsProvider>
+                              <ISCodesProvider>
+                                <MaterialsProvider>
                                 <TermsAndConditionsProvider>
                                   <TechnicalsProvider>
                                     <PaymentTermsProvider>
@@ -221,7 +223,8 @@ function App() {
                                     </PaymentTermsProvider>
                                   </TechnicalsProvider>
                                 </TermsAndConditionsProvider>
-                              </MaterialsProvider>
+                                </MaterialsProvider>
+                              </ISCodesProvider>
                             </HSNCodesProvider>
                           </UnitTypesProvider>
                         </SettingsProvider>
