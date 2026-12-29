@@ -62,7 +62,7 @@ const ExpensesProvider = ({ children }) => {
         const userIds = [...new Set(expList.map((e) => e.created_by).filter(Boolean))];
         if (userIds.length > 0) {
           const { data: uData } = await apiClient
-            .from('users')
+            .from('user_options')
             .select('id, full_name')
             .in('id', userIds);
 

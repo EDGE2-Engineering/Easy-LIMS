@@ -1945,7 +1945,7 @@ const NewReportForm = ({ editReport, onCancel, onSuccess }) => {
       // If the ID is a UUID string (not numeric), try to resolve it from the users table
       if (isNaN(userId) && user.username) {
         const { data: userData } = await apiClient
-          .from('users')
+          .from('user_options')
           .select('id')
           .eq('username', user.username)
           .maybeSingle();

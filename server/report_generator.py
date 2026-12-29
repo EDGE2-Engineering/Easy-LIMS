@@ -61,6 +61,7 @@ USABLE_L_WIDTH = L_WIDTH - 2 * MARGIN  # 769.89 pt
 
 COMPANY_LEGAL_NAME = "EDGE2 ENGINEERING SOLUTIONS INDIA PRIVATE LIMITED"
 COMPANY_NAME = "Edge2 Engineering Solutions India Pvt. Ltd."
+WATERMARK_TEXT = "EDGE2 Engineering Solutions India Pvt. Ltd."
 COMPANY_SERVICES = (
     "Soil Testing (Geotechnical Investigation), Construction & Highway Material Testing "
     "(Physical & Chemical), Non-Destructive Testing (NDT) & Third party Inspection."
@@ -135,10 +136,39 @@ class MasterReportCanvas(canvas.Canvas):
         super().__init__(*args, **kwargs)
         self.project_name = "Geotechnical Investigation"
         self.location = "Site Location"
+        self.report_id = ""
         self.logo_path = get_logo_path()
+
+    def _draw_watermark(self, w: float, h: float):
+        """Draws a subtle centered diagonal watermark across every page (Portrait & Landscape)."""
+        self.saveState()
+        try:
+            self.setFillColorRGB(0, 0, 0)
+            if hasattr(self, "setFillAlpha"):
+                self.setFillAlpha(0.045)
+            else:
+                self.setFillColorRGB(0.95, 0.95, 0.95)
+
+            angle = math.degrees(math.atan2(h, w))  # ~55 deg Portrait, ~35 deg Landscape
+            max_diag_span = math.hypot(w - 2 * MARGIN, h - 2 * MARGIN) * 0.80
+            wm_font = "Helvetica-Bold"
+            wm_size = 38.0
+            base_w = self.stringWidth(WATERMARK_TEXT, wm_font, wm_size)
+            if base_w > max_diag_span and base_w > 0:
+                wm_size = wm_size * (max_diag_span / base_w)
+
+            self.translate(w / 2.0, h / 2.0)
+            self.rotate(angle)
+            self.setFont(wm_font, wm_size)
+            self.drawCentredString(0, -wm_size * 0.35, WATERMARK_TEXT)
+        finally:
+            self.restoreState()
 
     def showPage(self):
         w, h = self._pagesize
+
+        # Subtle diagonal company watermark on all pages (matching document PDFs)
+        self._draw_watermark(w, h)
 
         # Page 1: Decorative cover border matching master copy
         if self._pageNumber == 1:
@@ -191,18 +221,51 @@ class MasterReportCanvas(canvas.Canvas):
             self.setLineWidth(0.5)
             self.line(MARGIN, footer_rule_y, w - MARGIN, footer_rule_y)
 
-            # Page numbering: Page 3 is Page 1
+            usable_footer_w = w - 2 * MARGIN
+
+            # Right-aligned footer block: Page number on top, Report number directly below
             doc_page = self._pageNumber - 2
             page_label = f"Page {doc_page}"
-            self.setFont("Helvetica-Bold", 8)
-            self.setFillColor(colors.HexColor("#475569"))
-            self.drawRightString(w - MARGIN, 21, page_label)
+            page_font = "Helvetica-Bold"
+            page_font_size = 8.0
+            page_label_width = self.stringWidth(page_label, page_font, page_font_size)
 
-            # Wrap footer text cleanly with project name & location (matching Cover Page),
-            # staying strictly within page height and never overlapping the page number
-            footer_font = "Helvetica"
-            page_label_width = self.stringWidth(page_label, "Helvetica-Bold", 8)
-            max_footer_width = max(100, (w - 2 * MARGIN) - page_label_width - 18)
+            report_clean = str(self.report_id or "").strip()
+            report_label = f"Report No: {report_clean}" if report_clean else ""
+            report_font = "Helvetica"
+            report_font_size = 7.0
+            report_label_width = 0.0
+            max_right_col_width = min(220.0, usable_footer_w * 0.42)
+
+            if report_label:
+                for cand_size in (7.0, 6.5, 6.0, 5.5):
+                    report_font_size = cand_size
+                    report_label_width = self.stringWidth(report_label, report_font, cand_size)
+                    if report_label_width <= max_right_col_width:
+                        break
+                if report_label_width > max_right_col_width:
+                    ell = "..."
+                    trimmed = report_label
+                    while len(trimmed) > 12 and self.stringWidth(trimmed + ell, report_font, report_font_size) > max_right_col_width:
+                        trimmed = trimmed[:-1]
+                    report_label = trimmed.rstrip() + ell
+                    report_label_width = self.stringWidth(report_label, report_font, report_font_size)
+
+                self.setFont(page_font, page_font_size)
+                self.setFillColor(colors.HexColor("#475569"))
+                self.drawRightString(w - MARGIN, 24.5, page_label)
+
+                self.setFont(report_font, report_font_size)
+                self.setFillColor(colors.HexColor("#64748b"))
+                self.drawRightString(w - MARGIN, 14.5, report_label)
+            else:
+                self.setFont(page_font, page_font_size)
+                self.setFillColor(colors.HexColor("#475569"))
+                self.drawRightString(w - MARGIN, 20.5, page_label)
+
+            # Left-aligned footer text: project name & location wrapped strictly within remaining width & height
+            right_block_width = max(page_label_width, report_label_width)
+            max_footer_width = max(120.0, usable_footer_w - right_block_width - 18.0)
 
             proj_clean = (self.project_name or "Geotechnical Investigation").strip()
             loc_clean = (self.location or "").strip()
@@ -211,10 +274,11 @@ class MasterReportCanvas(canvas.Canvas):
             else:
                 footer_text = f"Geotechnical Investigation for \u201c{proj_clean}\u201d."
 
+            footer_font = "Helvetica"
             footer_font_size = 7.5
             line_height = 9.0
             footer_lines = [footer_text]
-            max_footer_height = 26.0
+            max_footer_height = 24.0
             for candidate_size in (7.5, 7.0, 6.5, 6.0, 5.5, 5.0):
                 candidate_lh = candidate_size + 1.5
                 candidate_lines = simpleSplit(footer_text, footer_font, candidate_size, max_footer_width)
@@ -224,12 +288,21 @@ class MasterReportCanvas(canvas.Canvas):
                 if len(candidate_lines) * candidate_lh <= max_footer_height:
                     break
 
-            if len(footer_lines) > 1 and (len(footer_lines) - 1) * line_height > 23.0:
-                line_height = 23.0 / (len(footer_lines) - 1)
+            if len(footer_lines) > 3:
+                footer_lines = footer_lines[:3]
+                last_line = footer_lines[-1].rstrip()
+                while len(last_line) > 3 and self.stringWidth(last_line + "...", footer_font, footer_font_size) > max_footer_width:
+                    last_line = last_line[:-1]
+                footer_lines[-1] = last_line.rstrip() + "..."
+
+            if len(footer_lines) > 1 and (len(footer_lines) - 1) * line_height > 18.0:
+                line_height = 18.0 / (len(footer_lines) - 1)
 
             self.setFont(footer_font, footer_font_size)
+            self.setFillColor(colors.HexColor("#475569"))
             total_span = (len(footer_lines) - 1) * line_height
-            y_pos = min(31.0, 21.0 + total_span / 2.0)
+            # Vertically align with the midpoint of the right-hand Page/Report stack (19.5 pt)
+            y_pos = min(29.5, max(11.5 + total_span, 19.5 + total_span / 2.0))
             for line in footer_lines:
                 self.drawString(MARGIN, y_pos, line)
                 y_pos -= line_height
@@ -3565,6 +3638,7 @@ def generate_report_pdf(form_data: Dict[str, Any]) -> bytes:
         c = MasterReportCanvas(*args, **kwargs)
         c.project_name = project_name
         c.location = location
+        c.report_id = report_id
         return c
 
     doc.build(story, canvasmaker=canvas_maker)

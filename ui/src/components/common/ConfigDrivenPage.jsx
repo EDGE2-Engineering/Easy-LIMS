@@ -81,6 +81,7 @@ const ConfigDrivenPage = ({ viewName, subView, id }) => {
 
   if (viewName === VIEWS.SETTINGS) {
     if (subView === 'clients') Component = AdminClientsManager;
+    else if (subView === 'users') Component = AdminUsersManager;
     else if (subView === 'system') Component = AdminSystemSettings;
     else if (subView === 'email') Component = AdminEmailManager;
     else if (subView === 'field_tests') Component = AdminFieldTestsManager;
@@ -89,14 +90,13 @@ const ConfigDrivenPage = ({ viewName, subView, id }) => {
     else if (subView === 'packages') Component = AdminPackagesManager;
   }
 
-  if (!canView(viewName)) {
+  if (!canView(viewName, subView, id)) {
     return (
       <div className="flex flex-col items-center justify-center h-[70vh] text-muted-foreground animate-in fade-in zoom-in-95 duration-300">
         <ShieldAlert className="w-16 h-16 text-yellow-500 mb-4 animate-bounce" />
         <h2 className="text-2xl font-bold text-gray-900">Access Denied</h2>
         <p className="mt-2 text-gray-500">
-          Your role does not have permission to view the{' '}
-          <span className="font-bold text-primary">{viewName}</span> section.
+          Your role does not have permission to view this section.
         </p>
       </div>
     );

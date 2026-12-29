@@ -101,7 +101,7 @@ const router = createHashRouter(
     {
       path: '/doc',
       element: (
-        <ProtectedRoute>
+        <ProtectedRoute capability="can_access_documents_editor">
           <NewQuotationPage />
         </ProtectedRoute>
       ),
@@ -109,7 +109,7 @@ const router = createHashRouter(
     {
       path: '/doc/',
       element: (
-        <ProtectedRoute>
+        <ProtectedRoute capability="can_access_documents_editor">
           <NewQuotationPage />
         </ProtectedRoute>
       ),
@@ -117,7 +117,7 @@ const router = createHashRouter(
     {
       path: '/doc/:id',
       element: (
-        <ProtectedRoute>
+        <ProtectedRoute capability="can_access_documents_editor">
           <NewQuotationPage />
         </ProtectedRoute>
       ),
@@ -125,7 +125,7 @@ const router = createHashRouter(
     {
       path: '/doc/new',
       element: (
-        <ProtectedRoute>
+        <ProtectedRoute capability="can_access_documents_editor">
           <NewQuotationPage />
         </ProtectedRoute>
       ),
@@ -133,7 +133,7 @@ const router = createHashRouter(
     {
       path: '/field-test/:id',
       element: (
-        <ProtectedRoute>
+        <ProtectedRoute capability="can_view_test_details">
           <FieldTestDetailPage />
         </ProtectedRoute>
       ),
@@ -141,7 +141,7 @@ const router = createHashRouter(
     {
       path: '/lab-test/:id',
       element: (
-        <ProtectedRoute>
+        <ProtectedRoute capability="can_view_test_details">
           <LabTestDetailPage />
         </ProtectedRoute>
       ),

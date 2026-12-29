@@ -71,7 +71,7 @@ const AdminReportsManager = () => {
 
       let userMap = new Map();
       if (userIds.length > 0) {
-        const { data: uData } = await apiClient.from('users').select('id, full_name').in('id', userIds);
+        const { data: uData } = await apiClient.from('user_options').select('id, full_name').in('id', userIds);
         if (uData) userMap = new Map(uData.map((u) => [u.id, u]));
       }
 

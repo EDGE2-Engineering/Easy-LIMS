@@ -20,6 +20,51 @@ import smtplib
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 
+try:
+    from server.rbac import (
+        ROLE_SUPER_ADMIN,
+        ROLE_ADMIN,
+        ROLE_ANALYST,
+        ROLE_TECHNICIAN,
+        ROLE_MRO,
+        ROLE_ACCOUNTS,
+        ROLE_HUMAN_RESOURCE,
+        ADMINS,
+        HR_ROLES,
+        NON_ADMIN_TICKET_STATUSES,
+        normalize_role,
+        is_admin_role,
+        is_super_admin_role,
+        get_user_permissions,
+        authorize_api_request,
+        can_read_app_setting_key,
+        can_write_app_setting_key,
+        can_transition_job_status,
+        sanitize_user_record,
+    )
+except ImportError:
+    from rbac import (
+        ROLE_SUPER_ADMIN,
+        ROLE_ADMIN,
+        ROLE_ANALYST,
+        ROLE_TECHNICIAN,
+        ROLE_MRO,
+        ROLE_ACCOUNTS,
+        ROLE_HUMAN_RESOURCE,
+        ADMINS,
+        HR_ROLES,
+        NON_ADMIN_TICKET_STATUSES,
+        normalize_role,
+        is_admin_role,
+        is_super_admin_role,
+        get_user_permissions,
+        authorize_api_request,
+        can_read_app_setting_key,
+        can_write_app_setting_key,
+        can_transition_job_status,
+        sanitize_user_record,
+    )
+
 # Load dev.env from root or server directory if present, fallback to .env
 base_dir = os.path.dirname(__file__)
 loaded_env_path = None
@@ -227,6 +272,16 @@ async def enforce_auth_token(request: Request, call_next):
 
     current_user = {k: sanitize_db_val(v) for k, v in dict(rows[0]).items()}
     current_user.pop("password", None)
+    current_user.pop("base_salary", None)
+
+    # Strict Backend RBAC Authorization Check on EVERY /api/* route
+    allowed, deny_reason = authorize_api_request(current_user.get("role"), request.method, path)
+    if not allowed:
+        logger.warning(
+            f"RBAC DENY: user={current_user.get('username')} role={current_user.get('role')} "
+            f"{request.method} {path} -> {deny_reason}"
+        )
+        return JSONResponse(status_code=403, content={"detail": deny_reason})
 
     # Attach authenticated user to request state for downstream handlers
     request.state.current_user = current_user
@@ -683,9 +738,12 @@ async def create_document(doc: DocumentCreate):
             raise HTTPException(status_code=400, detail=str(e))
 
 @app.put("/api/documents/{doc_id}", tags=["Documents"], summary="Update document")
-async def update_document(doc_id: int, payload: DocumentUpdate):
+async def update_document(doc_id: int, payload: DocumentUpdate, request: Request):
     if not db_pool:
         raise HTTPException(status_code=500, detail="Database not connected")
+
+    current_user = getattr(request.state, "current_user", {})
+    viewer_role = normalize_role(current_user.get("role"))
 
     update_fields = []
     params = []
@@ -733,6 +791,13 @@ async def update_document(doc_id: int, payload: DocumentUpdate):
 
     async with db_pool.acquire() as conn:
         try:
+            if viewer_role not in ADMINS:
+                existing_rows = await fetch_with_coerced_params(conn, "SELECT created_by FROM documents WHERE id = $1", [doc_id])
+                if not existing_rows:
+                    raise HTTPException(status_code=404, detail=f"Document with ID {doc_id} not found")
+                if existing_rows[0]["created_by"] != current_user.get("id"):
+                    raise HTTPException(status_code=403, detail="Access denied: you cannot update a document created by another user")
+
             rows = await fetch_with_coerced_params(conn, query, params)
             if not rows:
                 raise HTTPException(status_code=404, detail=f"Document with ID {doc_id} not found")
@@ -744,9 +809,12 @@ async def update_document(doc_id: int, payload: DocumentUpdate):
             raise HTTPException(status_code=400, detail=str(e))
 
 @app.post("/api/documents/{doc_id}/version", tags=["Documents"], status_code=201, summary="Save document with new version")
-async def save_document_version(doc_id: int, payload: Optional[DocumentVersionPayload] = None):
+async def save_document_version(doc_id: int, request: Request, payload: Optional[DocumentVersionPayload] = None):
     if not db_pool:
         raise HTTPException(status_code=500, detail="Database not connected")
+
+    current_user = getattr(request.state, "current_user", {})
+    viewer_role = normalize_role(current_user.get("role"))
 
     async with db_pool.acquire() as conn:
         try:
@@ -756,6 +824,8 @@ async def save_document_version(doc_id: int, payload: Optional[DocumentVersionPa
                 raise HTTPException(status_code=404, detail=f"Source document with ID {doc_id} not found")
             
             curr = dict(current_rows[0])
+            if viewer_role not in ADMINS and curr.get("created_by") != current_user.get("id"):
+                raise HTTPException(status_code=403, detail="Access denied: you cannot version a document created by another user")
             
             # Determine new version
             new_version = (curr.get("version") or 1) + 1
@@ -841,6 +911,7 @@ class JobUpdate(BaseModel):
 
 @app.get("/api/jobs", tags=["Jobs"], summary="List, search & filter jobs with pagination")
 async def list_jobs(
+    request: Request,
     page: Optional[int] = None,
     limit: Optional[int] = None,
     q: Optional[str] = None,
@@ -861,6 +932,15 @@ async def list_jobs(
 
     where_parts = []
     params = []
+
+    current_user = getattr(request.state, "current_user", {})
+    viewer_role = normalize_role(current_user.get("role"))
+    # Strictly enforce job assignment visibility for analysts and technicians on the backend
+    if viewer_role in (ROLE_ANALYST, ROLE_TECHNICIAN):
+        params.append(current_user.get("id"))
+        where_parts.append(
+            f"EXISTS (SELECT 1 FROM job_to_technicians jt WHERE jt.job_id = j.id AND jt.technician_id = ${len(params)})"
+        )
 
     if id is not None:
         parsed = parse_id_list(id)
@@ -1058,9 +1138,12 @@ async def list_workflow_logs(
         return {"data": result, "total": len(result)}
 
 @app.get("/api/jobs/{job_id}", tags=["Jobs"], summary="Get job by ID")
-async def get_job(job_id: int):
+async def get_job(job_id: int, request: Request):
     if not db_pool:
         raise HTTPException(status_code=500, detail="Database not connected")
+
+    current_user = getattr(request.state, "current_user", {})
+    viewer_role = normalize_role(current_user.get("role"))
 
     query = """
         SELECT 
@@ -1076,6 +1159,15 @@ async def get_job(job_id: int):
     """
     async with db_pool.acquire() as conn:
         try:
+            if viewer_role in (ROLE_ANALYST, ROLE_TECHNICIAN):
+                assigned = await fetch_with_coerced_params(
+                    conn,
+                    "SELECT 1 FROM job_to_technicians WHERE job_id = $1 AND technician_id = $2 LIMIT 1",
+                    [job_id, current_user.get("id")],
+                )
+                if not assigned:
+                    raise HTTPException(status_code=403, detail="Access denied: you are not assigned to this job")
+
             rows = await fetch_with_coerced_params(conn, query, [job_id])
             if not rows:
                 raise HTTPException(status_code=404, detail=f"Job with ID {job_id} not found")
@@ -1138,9 +1230,31 @@ async def create_job(job: JobCreate):
             raise HTTPException(status_code=400, detail=str(e))
 
 @app.put("/api/jobs/{job_id}", tags=["Jobs"], summary="Update job")
-async def update_job(job_id: int, payload: JobUpdate):
+async def update_job(job_id: int, payload: JobUpdate, request: Request):
     if not db_pool:
         raise HTTPException(status_code=500, detail="Database not connected")
+
+    current_user = getattr(request.state, "current_user", {})
+    viewer_role = normalize_role(current_user.get("role"))
+    fields_set = set(payload.model_fields_set)
+
+    # Enforce field-level write permissions for roles that do not manage core job metadata
+    if viewer_role in (ROLE_ANALYST, ROLE_TECHNICIAN):
+        allowed_fields = {"status", "updated_by", "updated_at", "site_layout_image", "site_photos"}
+        disallowed = fields_set - allowed_fields
+        if disallowed:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Access denied: your role cannot modify job fields: {', '.join(sorted(disallowed))}",
+            )
+    elif viewer_role == ROLE_ACCOUNTS:
+        allowed_fields = {"status", "updated_by", "updated_at"}
+        disallowed = fields_set - allowed_fields
+        if disallowed:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Access denied: accounts role cannot modify job fields: {', '.join(sorted(disallowed))}",
+            )
 
     update_fields = []
     params = []
@@ -1189,7 +1303,7 @@ async def update_job(job_id: int, payload: JobUpdate):
         update_fields.append(f"client_id = ${len(params)}")
 
     if payload.updated_by is not None:
-        params.append(payload.updated_by)
+        params.append(current_user.get("id") if viewer_role not in ADMINS else payload.updated_by)
         update_fields.append(f"updated_by = ${len(params)}")
 
     if not update_fields:
@@ -1203,6 +1317,26 @@ async def update_job(job_id: int, payload: JobUpdate):
 
     async with db_pool.acquire() as conn:
         try:
+            if viewer_role in (ROLE_ANALYST, ROLE_TECHNICIAN):
+                assigned = await fetch_with_coerced_params(
+                    conn,
+                    "SELECT 1 FROM job_to_technicians WHERE job_id = $1 AND technician_id = $2 LIMIT 1",
+                    [job_id, current_user.get("id")],
+                )
+                if not assigned:
+                    raise HTTPException(status_code=403, detail="Access denied: you are not assigned to this job")
+
+            if payload.status is not None and viewer_role not in ADMINS:
+                curr_job_rows = await fetch_with_coerced_params(conn, "SELECT status FROM jobs WHERE id = $1", [job_id])
+                if not curr_job_rows:
+                    raise HTTPException(status_code=404, detail=f"Job with ID {job_id} not found")
+                curr_status = curr_job_rows[0]["status"]
+                if not can_transition_job_status(viewer_role, curr_status, payload.status):
+                    raise HTTPException(
+                        status_code=403,
+                        detail=f"Access denied: your role cannot transition job from {curr_status} to {payload.status}",
+                    )
+
             rows = await fetch_with_coerced_params(conn, query, params)
             if not rows:
                 raise HTTPException(status_code=404, detail=f"Job with ID {job_id} not found")
@@ -1739,15 +1873,22 @@ async def list_job_workflow_logs(
         return {"data": [dict(r) for r in rows], "total": total, "page": p_val, "limit": l_val, "total_pages": total_pages}
 
 @app.post("/api/job-workflow-logs", tags=["Jobs"], status_code=201, summary="Log job workflow step")
-async def create_job_workflow_log(log: JobWorkflowLogCreateReq):
+async def create_job_workflow_log(log: JobWorkflowLogCreateReq, request: Request):
     if not db_pool:
         raise HTTPException(status_code=500, detail="Database not connected")
+    current_user = getattr(request.state, "current_user", {})
+    viewer_role = normalize_role(current_user.get("role"))
+    if log.action_id == "REVERT_STATE" and viewer_role not in ADMINS:
+        raise HTTPException(status_code=403, detail="Access denied: only administrators can revert workflow state")
+    if viewer_role not in ADMINS and log.to_state and not can_transition_job_status(viewer_role, log.from_state, log.to_state):
+        raise HTTPException(status_code=403, detail="Access denied: your role cannot perform this workflow transition")
+    performed_by = current_user.get("id") if viewer_role not in ADMINS else log.performed_by
     query = """
         INSERT INTO job_workflow_logs (job_id, performed_by, from_state, to_state, action_id, remarks, created_at)
         VALUES ($1, $2, $3, $4, $5, $6, NOW()) RETURNING *
     """
     async with db_pool.acquire() as conn:
-        rows = await fetch_with_coerced_params(conn, query, [log.job_id, log.performed_by, log.from_state, log.to_state, log.action_id, log.remarks])
+        rows = await fetch_with_coerced_params(conn, query, [log.job_id, performed_by, log.from_state, log.to_state, log.action_id, log.remarks])
         return dict(rows[0])
 
 # ============================================================================
@@ -2304,6 +2445,7 @@ class ApprovalUpdate(BaseModel):
 
 @app.get("/api/approvals", tags=["Approvals & Leaves"], summary="List approvals & leaves with pagination")
 async def list_approvals(
+    request: Request,
     page: Optional[int] = None,
     limit: Optional[int] = None,
     request_type: Optional[str] = None,
@@ -2312,6 +2454,9 @@ async def list_approvals(
 ):
     if not db_pool:
         raise HTTPException(status_code=500, detail="Database not connected")
+    current_user = getattr(request.state, "current_user", {})
+    viewer_role = normalize_role(current_user.get("role"))
+
     where_parts, params = [], []
     if request_type:
         params.append(request_type)
@@ -2319,7 +2464,11 @@ async def list_approvals(
     if status:
         params.append(status)
         where_parts.append(f"r.status = ${len(params)}")
-    if requester_id is not None:
+    # Non-HR / non-admin users can ONLY view their own approval/leave requests
+    if viewer_role not in HR_ROLES:
+        params.append(current_user.get("id"))
+        where_parts.append(f"r.requester_id = ${len(params)}")
+    elif requester_id is not None:
         parsed = parse_id_list(requester_id)
         if len(parsed) == 1:
             params.append(parsed[0])
@@ -2371,24 +2520,33 @@ async def list_approvals(
         return {"data": result, "total": total, "page": p_val, "limit": l_val, "total_pages": total_pages}
 
 @app.get("/api/approvals/{approval_id}", tags=["Approvals & Leaves"], summary="Get approval by ID")
-async def get_approval(approval_id: int):
+async def get_approval(approval_id: int, request: Request):
     if not db_pool:
         raise HTTPException(status_code=500, detail="Database not connected")
+    current_user = getattr(request.state, "current_user", {})
+    viewer_role = normalize_role(current_user.get("role"))
     async with db_pool.acquire() as conn:
         rows = await fetch_with_coerced_params(conn, "SELECT * FROM request_approvals WHERE id = $1", [approval_id])
         if not rows:
             raise HTTPException(status_code=404, detail="Approval request not found")
-        return dict(rows[0])
+        rec = dict(rows[0])
+        if viewer_role not in HR_ROLES and rec.get("requester_id") != current_user.get("id"):
+            raise HTTPException(status_code=403, detail="Access denied: cannot view another user's request")
+        return rec
 
 @app.post("/api/approvals", tags=["Approvals & Leaves"], status_code=201, summary="Create approval request")
-async def create_approval(appr: ApprovalCreate):
+async def create_approval(appr: ApprovalCreate, request: Request):
     if not db_pool:
         raise HTTPException(status_code=500, detail="Database not connected")
+    current_user = getattr(request.state, "current_user", {})
+    viewer_role = normalize_role(current_user.get("role"))
+    requester_id = current_user.get("id") if viewer_role not in HR_ROLES else appr.requester_id
+    status_val = "PENDING" if viewer_role not in HR_ROLES else (appr.status or "PENDING")
     query = """
         INSERT INTO request_approvals (request_type, requester_id, request_data, status, created_at, updated_at)
         VALUES ($1, $2, $3::jsonb, $4, NOW(), NOW()) RETURNING *
     """
-    params = [appr.request_type, appr.requester_id, format_content(appr.request_data), appr.status or "PENDING"]
+    params = [appr.request_type, requester_id, format_content(appr.request_data), status_val]
     async with db_pool.acquire() as conn:
         rows = await fetch_with_coerced_params(conn, query, params)
         return dict(rows[0])
@@ -2418,10 +2576,20 @@ async def update_approval(approval_id: int, payload: ApprovalUpdate):
         return dict(rows[0])
 
 @app.delete("/api/approvals/{approval_id}", tags=["Approvals & Leaves"], summary="Delete approval request")
-async def delete_approval(approval_id: int):
+async def delete_approval(approval_id: int, request: Request):
     if not db_pool:
         raise HTTPException(status_code=500, detail="Database not connected")
+    current_user = getattr(request.state, "current_user", {})
+    viewer_role = normalize_role(current_user.get("role"))
     async with db_pool.acquire() as conn:
+        if viewer_role not in HR_ROLES:
+            existing = await fetch_with_coerced_params(
+                conn, "SELECT requester_id, status FROM request_approvals WHERE id = $1", [approval_id]
+            )
+            if not existing:
+                raise HTTPException(status_code=404, detail="Approval request not found")
+            if existing[0]["requester_id"] != current_user.get("id") or existing[0]["status"] != "PENDING":
+                raise HTTPException(status_code=403, detail="Access denied: you can only cancel your own pending request")
         rows = await fetch_with_coerced_params(conn, "DELETE FROM request_approvals WHERE id = $1 RETURNING id", [approval_id])
         if not rows:
             raise HTTPException(status_code=404, detail="Approval request not found")
@@ -2429,8 +2597,8 @@ async def delete_approval(approval_id: int):
 
 # Alias endpoint for /api/leaves
 @app.get("/api/leaves", tags=["Approvals & Leaves"], summary="List leave requests with pagination")
-async def list_leaves(page: Optional[int] = None, limit: Optional[int] = None, status: Optional[str] = None, requester_id: Optional[str] = None):
-    return await list_approvals(page=page, limit=limit, request_type="LEAVE", status=status, requester_id=requester_id)
+async def list_leaves(request: Request, page: Optional[int] = None, limit: Optional[int] = None, status: Optional[str] = None, requester_id: Optional[str] = None):
+    return await list_approvals(request=request, page=page, limit=limit, request_type="LEAVE", status=status, requester_id=requester_id)
 
 # ============================================================================
 # Dedicated Audit Logs REST API Endpoints
@@ -2517,15 +2685,18 @@ async def get_audit_log(log_id: int):
         return dict(rows[0])
 
 @app.post("/api/audit-logs", tags=["Audit Logs"], status_code=201, summary="Create audit log entry")
-async def create_audit_log(log: AuditLogCreate):
+async def create_audit_log(log: AuditLogCreate, request: Request):
     if not db_pool:
         raise HTTPException(status_code=500, detail="Database not connected")
+    current_user = getattr(request.state, "current_user", {})
+    viewer_role = normalize_role(current_user.get("role"))
+    performed_by = current_user.get("id") if viewer_role not in ADMINS else log.performed_by
     details_str = format_content(log.details) if log.details is not None else None
     query = """
         INSERT INTO audit_logs (performed_by, entity_type, action, entity_id, entity_name, details, created_at)
         VALUES ($1, $2, $3, $4, $5, $6::jsonb, NOW()) RETURNING *
     """
-    params = [log.performed_by, log.entity_type, log.action, log.entity_id, log.entity_name, details_str]
+    params = [performed_by, log.entity_type, log.action, log.entity_id, log.entity_name, details_str]
     async with db_pool.acquire() as conn:
         rows = await fetch_with_coerced_params(conn, query, params)
         return dict(rows[0])
@@ -2644,15 +2815,51 @@ async def list_client_filter_options():
         )
         return {"data": [dict(r) for r in rows], "total": len(rows)}
 
-@app.get("/api/filter-options/users", tags=["Users"], summary="List user names and IDs for filter dropdowns")
-async def list_user_filter_options():
+@app.get("/api/filter-options/users", tags=["Users"], summary="List safe user directory fields for lookups and filter dropdowns")
+async def list_user_filter_options(
+    id: Optional[str] = None,
+    username: Optional[str] = None,
+    role: Optional[str] = None,
+    exclude_role: Optional[str] = None,
+    is_active: Optional[bool] = None,
+):
     if not db_pool:
         raise HTTPException(status_code=500, detail="Database not connected")
+    where_parts, params = [], []
+    if id is not None:
+        parsed = parse_id_list(id)
+        if len(parsed) == 1:
+            params.append(parsed[0])
+            where_parts.append(f"id = ${len(params)}")
+        elif len(parsed) > 1:
+            params.append(parsed)
+            where_parts.append(f"id = ANY(${len(params)}::int[])")
+    if username:
+        params.append(username)
+        where_parts.append(f"username = ${len(params)}")
+    if role:
+        parsed_roles = parse_str_list(role)
+        if len(parsed_roles) == 1:
+            params.append(parsed_roles[0])
+            where_parts.append(f"role = ${len(params)}")
+        elif len(parsed_roles) > 1:
+            params.append(parsed_roles)
+            where_parts.append(f"role = ANY(${len(params)}::text[])")
+    if exclude_role:
+        params.append(exclude_role)
+        where_parts.append(f"role != ${len(params)}")
+    if is_active is not None:
+        params.append(is_active)
+        where_parts.append(f"is_active = ${len(params)}")
+    elif id is None and username is None:
+        where_parts.append("is_active = true")
+
+    where_sql = ("WHERE " + " AND ".join(where_parts)) if where_parts else ""
     async with db_pool.acquire() as conn:
         rows = await fetch_with_coerced_params(
             conn,
-            "SELECT id, full_name, username, role FROM users WHERE is_active = true ORDER BY full_name ASC",
-            []
+            f"SELECT id, full_name, username, role, departments, employee_id, is_active FROM users {where_sql} ORDER BY full_name ASC",
+            params,
         )
         return {"data": [dict(r) for r in rows], "total": len(rows)}
 
@@ -4167,7 +4374,8 @@ async def login_user(payload: LoginPayload):
         return {
             "token": raw_token,
             "expires_at": expires_at.isoformat(),
-            "user": user
+            "user": user,
+            "permissions": get_user_permissions(user.get("role")),
         }
 
 @app.post("/api/auth/logout", tags=["Auth"], summary="Destroy the current API token")
@@ -4178,16 +4386,21 @@ async def logout_user(request: Request):
         revoke_token(raw_token)
     return {"message": "Logged out successfully", "redirect": "/"}
 
-@app.get("/api/auth/me", tags=["Auth"], summary="Get current authenticated user from token")
+@app.get("/api/auth/me", tags=["Auth"], summary="Get current authenticated user and backend-resolved permissions")
 async def get_current_user_endpoint(request: Request):
-    """Returns the user associated with the current bearer token. Used for session verification on page reload."""
+    """Returns the user associated with the current bearer token plus authoritative RBAC permissions."""
     current_user = getattr(request.state, "current_user", None)
     if not current_user:
         raise HTTPException(status_code=401, detail="Not authenticated")
-    return current_user
+    response_user = dict(current_user)
+    response_user.pop("password", None)
+    response_user.pop("base_salary", None)
+    response_user["permissions"] = get_user_permissions(response_user.get("role"))
+    return response_user
 
 @app.get("/api/users", tags=["Users"], summary="List users with pagination and filtering")
 async def list_users(
+    request: Request,
     page: Optional[int] = None,
     limit: Optional[int] = None,
     q: Optional[str] = None,
@@ -4199,6 +4412,8 @@ async def list_users(
 ):
     if not db_pool:
         raise HTTPException(status_code=500, detail="Database not connected")
+    current_user = getattr(request.state, "current_user", {})
+    viewer_role = normalize_role(current_user.get("role"))
     where_parts, params = [], []
     if id is not None:
         parsed = parse_id_list(id)
@@ -4249,22 +4464,29 @@ async def list_users(
             total_pages = 1
 
         rows = await fetch_with_coerced_params(conn, f"SELECT * FROM users {where_sql} ORDER BY full_name ASC {limit_sql}", query_params)
-        return {"data": [dict(r) for r in rows], "total": total, "page": p_val, "limit": l_val, "total_pages": total_pages}
+        sanitized = [sanitize_user_record(dict(r), viewer_role) for r in rows]
+        return {"data": sanitized, "total": total, "page": p_val, "limit": l_val, "total_pages": total_pages}
 
 @app.get("/api/users/{user_id}", tags=["Users"], summary="Get user by ID")
-async def get_user(user_id: int):
+async def get_user(user_id: int, request: Request):
     if not db_pool:
         raise HTTPException(status_code=500, detail="Database not connected")
+    current_user = getattr(request.state, "current_user", {})
+    viewer_role = normalize_role(current_user.get("role"))
     async with db_pool.acquire() as conn:
         rows = await fetch_with_coerced_params(conn, "SELECT * FROM users WHERE id = $1", [user_id])
         if not rows:
             raise HTTPException(status_code=404, detail="User not found")
-        return dict(rows[0])
+        return sanitize_user_record(dict(rows[0]), viewer_role)
 
 @app.post("/api/users", tags=["Users"], status_code=201, summary="Create user account")
-async def create_user(u: UserCreate):
+async def create_user(u: UserCreate, request: Request):
     if not db_pool:
         raise HTTPException(status_code=500, detail="Database not connected")
+    current_user = getattr(request.state, "current_user", {})
+    viewer_role = normalize_role(current_user.get("role"))
+    if normalize_role(u.role) == ROLE_SUPER_ADMIN and not is_super_admin_role(viewer_role):
+        raise HTTPException(status_code=403, detail="Access denied: only superadmin can create superadmin accounts")
     query = """
         INSERT INTO users (username, password, full_name, role, base_salary, departments, employee_id, is_active, created_at, updated_at)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW()) RETURNING *
@@ -4275,9 +4497,13 @@ async def create_user(u: UserCreate):
         return dict(rows[0])
 
 @app.put("/api/users/{user_id}", tags=["Users"], summary="Update user account")
-async def update_user(user_id: int, payload: UserUpdate):
+async def update_user(user_id: int, payload: UserUpdate, request: Request):
     if not db_pool:
         raise HTTPException(status_code=500, detail="Database not connected")
+    current_user = getattr(request.state, "current_user", {})
+    viewer_role = normalize_role(current_user.get("role"))
+    if payload.role is not None and normalize_role(payload.role) == ROLE_SUPER_ADMIN and not is_super_admin_role(viewer_role):
+        raise HTTPException(status_code=403, detail="Access denied: only superadmin can assign the superadmin role")
     fields, params = [], []
     for k, v in payload.model_dump(exclude_unset=True).items():
         if v is not None:
@@ -4289,16 +4515,30 @@ async def update_user(user_id: int, payload: UserUpdate):
     params.append(user_id)
     query = f"UPDATE users SET {', '.join(fields)} WHERE id = ${len(params)} RETURNING *"
     async with db_pool.acquire() as conn:
+        existing_rows = await fetch_with_coerced_params(conn, "SELECT role FROM users WHERE id = $1", [user_id])
+        if not existing_rows:
+            raise HTTPException(status_code=404, detail="User not found")
+        if normalize_role(existing_rows[0]["role"]) == ROLE_SUPER_ADMIN and not is_super_admin_role(viewer_role):
+            raise HTTPException(status_code=403, detail="Access denied: cannot modify a superadmin account")
         rows = await fetch_with_coerced_params(conn, query, params)
         if not rows:
             raise HTTPException(status_code=404, detail="User not found")
         return dict(rows[0])
 
 @app.delete("/api/users/{user_id}", tags=["Users"], summary="Deactivate / delete user account")
-async def delete_user(user_id: int):
+async def delete_user(user_id: int, request: Request):
     if not db_pool:
         raise HTTPException(status_code=500, detail="Database not connected")
+    current_user = getattr(request.state, "current_user", {})
+    viewer_role = normalize_role(current_user.get("role"))
+    if current_user.get("id") == user_id:
+        raise HTTPException(status_code=403, detail="Access denied: cannot deactivate your own account")
     async with db_pool.acquire() as conn:
+        existing_rows = await fetch_with_coerced_params(conn, "SELECT role FROM users WHERE id = $1", [user_id])
+        if not existing_rows:
+            raise HTTPException(status_code=404, detail="User not found")
+        if normalize_role(existing_rows[0]["role"]) == ROLE_SUPER_ADMIN and not is_super_admin_role(viewer_role):
+            raise HTTPException(status_code=403, detail="Access denied: cannot deactivate a superadmin account")
         rows = await fetch_with_coerced_params(conn, "UPDATE users SET is_active = false, updated_at = NOW() WHERE id = $1 RETURNING id", [user_id])
         if not rows:
             raise HTTPException(status_code=404, detail="User not found")
@@ -4759,10 +4999,19 @@ async def create_ticket_comment_standalone(c: TicketCommentCreateFull):
         return comment
 
 @app.put("/api/ticket-comments/{comment_id}", tags=["Support Tickets"], summary="Update ticket comment")
-async def update_ticket_comment(comment_id: int, payload: TicketCommentUpdate):
+async def update_ticket_comment(comment_id: int, payload: TicketCommentUpdate, request: Request):
     if not db_pool:
         raise HTTPException(status_code=500, detail="Database not connected")
+    current_user = getattr(request.state, "current_user", {})
+    viewer_role = normalize_role(current_user.get("role"))
     async with db_pool.acquire() as conn:
+        existing_rows = await fetch_with_coerced_params(
+            conn, "SELECT author_id FROM ticket_comments WHERE id = $1", [comment_id]
+        )
+        if not existing_rows:
+            raise HTTPException(status_code=404, detail="Comment not found")
+        if viewer_role not in ADMINS and existing_rows[0]["author_id"] != current_user.get("id"):
+            raise HTTPException(status_code=403, detail="Access denied: cannot edit another user's comment")
         if payload.comment is not None:
             rows = await fetch_with_coerced_params(
                 conn,
@@ -4787,10 +5036,20 @@ async def update_ticket_comment(comment_id: int, payload: TicketCommentUpdate):
         return comment
 
 @app.delete("/api/ticket-comments/{comment_id}", tags=["Support Tickets"], summary="Delete ticket comment")
-async def delete_ticket_comment(comment_id: int):
+async def delete_ticket_comment(comment_id: int, request: Request):
     if not db_pool:
         raise HTTPException(status_code=500, detail="Database not connected")
+    current_user = getattr(request.state, "current_user", {})
+    viewer_role = normalize_role(current_user.get("role"))
     async with db_pool.acquire() as conn:
+        if viewer_role not in ADMINS:
+            existing_rows = await fetch_with_coerced_params(
+                conn, "SELECT author_id FROM ticket_comments WHERE id = $1", [comment_id]
+            )
+            if not existing_rows:
+                raise HTTPException(status_code=404, detail="Comment not found")
+            if existing_rows[0]["author_id"] != current_user.get("id"):
+                raise HTTPException(status_code=403, detail="Access denied: cannot delete another user's comment")
         rows = await fetch_with_coerced_params(conn, "DELETE FROM ticket_comments WHERE id = $1 RETURNING id", [comment_id])
         if not rows:
             raise HTTPException(status_code=404, detail="Comment not found")
@@ -4885,10 +5144,22 @@ async def create_ticket(t: TicketCreate):
         return ticket
 
 @app.put("/api/tickets/{ticket_id}", tags=["Support Tickets"], summary="Update ticket")
-async def update_ticket(ticket_id: int, payload: TicketUpdate):
+async def update_ticket(ticket_id: int, payload: TicketUpdate, request: Request):
     if not db_pool:
         raise HTTPException(status_code=500, detail="Database not connected")
+    current_user = getattr(request.state, "current_user", {})
+    viewer_role = normalize_role(current_user.get("role"))
     async with db_pool.acquire() as conn:
+        if viewer_role not in ADMINS:
+            existing_rows = await fetch_with_coerced_params(
+                conn, "SELECT created_by FROM tickets WHERE id = $1", [ticket_id]
+            )
+            if not existing_rows:
+                raise HTTPException(status_code=404, detail="Ticket not found")
+            if existing_rows[0]["created_by"] != current_user.get("id"):
+                raise HTTPException(status_code=403, detail="Access denied: you can only update tickets you created")
+            if payload.status is not None and payload.status not in NON_ADMIN_TICKET_STATUSES:
+                raise HTTPException(status_code=403, detail=f"Access denied: your role cannot set ticket status to '{payload.status}'")
         fields, params = [], []
         data = payload.model_dump(exclude_unset=True)
         data.pop("file_ids", None)  # handled via mapping table separately
@@ -5256,17 +5527,29 @@ class AppSettingCreate(BaseModel):
     description: Optional[str] = None
 
 @app.get("/api/app-settings", tags=["App Settings"], summary="List application settings")
-async def list_app_settings():
+async def list_app_settings(request: Request):
     if not db_pool:
         raise HTTPException(status_code=500, detail="Database not connected")
+    current_user = getattr(request.state, "current_user", {})
+    viewer_role = normalize_role(current_user.get("role"))
     async with db_pool.acquire() as conn:
         rows = await fetch_with_coerced_params(conn, "SELECT * FROM app_settings ORDER BY setting_key ASC", [])
-        return [dict(r) for r in rows]
+        return [
+            dict(r) for r in rows
+            if can_read_app_setting_key(viewer_role, r["setting_key"])
+        ]
 
 @app.post("/api/app-settings", tags=["App Settings"], status_code=201, summary="Upsert application setting")
-async def upsert_app_setting(item: AppSettingCreate):
+async def upsert_app_setting(item: AppSettingCreate, request: Request):
     if not db_pool:
         raise HTTPException(status_code=500, detail="Database not connected")
+    current_user = getattr(request.state, "current_user", {})
+    viewer_role = normalize_role(current_user.get("role"))
+    if not can_write_app_setting_key(viewer_role, item.setting_key):
+        raise HTTPException(
+            status_code=403,
+            detail=f"Access denied: your role cannot modify setting '{item.setting_key}'",
+        )
     query = """
         INSERT INTO app_settings (setting_key, setting_value, description, created_at, updated_at)
         VALUES ($1, $2, $3, NOW(), NOW())

@@ -73,7 +73,7 @@ const TechnicianAssignment = ({ jobId, onComplete }) => {
     try {
       // 1. Fetch active technicians and analysts
       const { data: users, error: userError } = await apiClient
-        .from('users')
+        .from('user_options')
         .select('id, full_name, username, role, departments')
         .in('role', [ROLES.TECHNICIAN.slug, ROLES.ANALYST.slug, 'technician', 'analyst'])
         .eq('is_active', true)
@@ -241,7 +241,7 @@ const TechnicianAssignment = ({ jobId, onComplete }) => {
       let userId = typeof user.id === 'string' ? parseInt(user.id) : user.id;
       if (isNaN(userId) && user.username) {
         const { data: userData } = await apiClient
-          .from('users')
+          .from('user_options')
           .select('id')
           .eq('username', user.username)
           .maybeSingle();

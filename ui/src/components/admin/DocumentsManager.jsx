@@ -25,6 +25,7 @@ import { useToast } from '@/components/ui/use-toast';
 import { useNavigate } from 'react-router-dom';
 import { encodeId } from '@/lib/idObfuscation';
 import { useAuth } from '@/contexts/AuthContext';
+import { usePermissions } from '@/hooks/usePermissions';
 import { format } from 'date-fns';
 import { safeFormatDate } from '@/lib/utils';
 import Rupee from '../Rupee';
@@ -87,6 +88,7 @@ const DocumentsManager = () => {
   const navigate = useNavigate();
   const { settings } = useSettings();
   const { user, isStandard } = useAuth();
+  const { hasCapability } = usePermissions();
 
   const taxCGST = settings?.tax_cgst ? Number(settings.tax_cgst) : 9;
   const taxSGST = settings?.tax_sgst ? Number(settings.tax_sgst) : 9;
@@ -202,7 +204,7 @@ const DocumentsManager = () => {
 
   const confirmDelete = async () => {
     if (!deleteConfirmation.recordId) return;
-    if (user?.role === ROLES.ACCOUNTS.slug) {
+    if (!hasCapability('can_delete_documents')) {
       toast({
         title: 'Access Denied',
         description: 'You do not have permission to delete documents.',
@@ -898,7 +900,7 @@ const DocumentsManager = () => {
                           <TooltipContent>Open Document</TooltipContent>
                         </Tooltip>
 
-                        {user?.role !== ROLES.ACCOUNTS.slug && (
+                        {hasCapability('can_delete_documents') && (
                           <Tooltip>
                             <TooltipTrigger asChild>
                               <Button

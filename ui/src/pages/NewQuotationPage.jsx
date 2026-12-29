@@ -44,6 +44,7 @@ import { usePackages } from '@/contexts/PackagesContext';
 import { useClients } from '@/contexts/ClientsContext';
 import { useSettings } from '@/contexts/SettingsContext';
 import { useAuth } from '@/contexts/AuthContext';
+import { usePermissions } from '@/hooks/usePermissions';
 import { useTermsAndConditions } from '@/contexts/TermsAndConditionsContext';
 import { useTechnicals } from '@/contexts/TechnicalsContext';
 import { usePaymentTerms } from '@/contexts/PaymentTermsContext';
@@ -185,6 +186,7 @@ const NewQuotationPage = () => {
   const { technicals } = useTechnicals();
   const { paymentTerms } = usePaymentTerms();
   const { user, isStandard } = useAuth();
+  const { hasCapability } = usePermissions();
   const { toast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
@@ -211,13 +213,12 @@ const NewQuotationPage = () => {
   const lastLoadedDocIdRef = useRef(null);
   const isNavigatingRef = useRef(false);
   const isReadOnly = useMemo(() => {
-    const restrictedRoles = [ROLES.ACCOUNTS.slug, ROLES.MRO.slug];
     return (
-      restrictedRoles.includes(user?.role) &&
+      !hasCapability('can_edit_others_documents') &&
       savedRecordId &&
       (documentCreatorId === null || documentCreatorId !== user?.id)
     );
-  }, [user, savedRecordId, documentCreatorId]);
+  }, [hasCapability, user?.id, savedRecordId, documentCreatorId]);
 
   const defaultQuoteDetails = useMemo(
     () => ({
@@ -912,11 +913,9 @@ const NewQuotationPage = () => {
       return false;
     }
 
-    // Prevent ACCOUNTS role from updating others' documents
-    // Prevent restricted roles from updating others' documents
-    const restrictedRoles = [ROLES.ACCOUNTS.slug, ROLES.MRO.slug];
+    // Prevent non-admin users from updating others' documents (also enforced by backend)
     if (
-      restrictedRoles.includes(user.role) &&
+      !hasCapability('can_edit_others_documents') &&
       savedRecordId &&
       documentCreatorId &&
       documentCreatorId !== user.id
@@ -964,7 +963,7 @@ const NewQuotationPage = () => {
       // If the ID is a UUID string (not numeric), try to resolve it from the users table
       if (isNaN(userId) && user.username) {
         const { data: userData } = await apiClient
-          .from('users')
+          .from('user_options')
           .select('id')
           .eq('username', user.username)
           .maybeSingle();
@@ -1215,7 +1214,7 @@ const NewQuotationPage = () => {
       let userId = typeof user.id === 'string' ? parseInt(user.id) : user.id;
       if (isNaN(userId) && user.username) {
         const { data: userData } = await apiClient
-          .from('users')
+          .from('user_options')
           .select('id')
           .eq('username', user.username)
           .maybeSingle();

@@ -68,7 +68,7 @@ const AdminPage = ({ defaultTab, isSettingsRoute = false }) => {
   const location = useLocation();
   const navigate = useNavigate();
   const currentTab = tab || defaultTab || (isSettingsRoute ? 'system' : 'dashboard');
-  const { canView } = usePermissions();
+  const { canView, defaultRoute } = usePermissions();
 
   const URL_TO_VIEW = {
     dashboard: VIEWS.DASHBOARD,
@@ -115,27 +115,14 @@ const AdminPage = ({ defaultTab, isSettingsRoute = false }) => {
 
   useEffect(() => {
     if (user && !loading) {
-      const currentView = URL_TO_VIEW[currentTab];
-      if (currentView && !canView(currentView)) {
-        const orderedTabs = [
-          'dashboard',
-          'analyst_dashboard',
-          'accounts_dashboard',
-          'technician_dashboard',
-          'mro_dashboard',
-          'hr_dashboard',
-          'jobs',
-          'testing',
-          'documents',
-          'organization',
-        ];
-        const firstAllowed = orderedTabs.find((t) => canView(URL_TO_VIEW[t]));
-        if (firstAllowed) {
-          navigate(getPathForTab(firstAllowed), { replace: true });
-        }
+      // Only auto-redirect from the default landing route (/dashboard) to the user's
+      // backend-assigned default_route; explicit unauthorized URLs (like /settings/system/users)
+      // render Access Denied directly via ConfigDrivenPage.
+      if (currentTab === 'dashboard' && !canView(VIEWS.DASHBOARD) && defaultRoute && defaultRoute !== '/dashboard') {
+        navigate(defaultRoute, { replace: true });
       }
     }
-  }, [user, loading, currentTab, canView, navigate]);
+  }, [user, loading, currentTab, canView, defaultRoute, navigate]);
 
   const handleTabChange = (value) => {
     navigate(getPathForTab(value));

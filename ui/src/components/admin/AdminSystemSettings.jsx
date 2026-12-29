@@ -54,9 +54,8 @@ import AdminBankStatementsManager from './AdminBankStatementsManager';
 import AdminVendorsSuppliersManager from './AdminVendorsSuppliersManager';
 import AdminEmailSettingsManager from './AdminEmailSettingsManager';
 
-import { enableInfoDiagramZoom, getSiteContent, ROLES, SETTINGS_ITEM_IDS } from '../../data/config';
+import { enableInfoDiagramZoom, getSiteContent, SETTINGS_ITEM_IDS } from '../../data/config';
 import { usePermissions } from '@/hooks/usePermissions';
-import { useAuth } from '@/contexts/AuthContext';
 
 // Map of tab id → component (used for standalone rendering)
 const TAB_COMPONENTS = {
@@ -82,35 +81,29 @@ const AdminSystemSettings = ({ id }) => {
   const navigate = useNavigate();
   const siteName = getSiteContent().global?.siteName;
   const activeTab = id || 'unit_types';
-  const { canShowSettingsItem } = usePermissions();
-  const { user } = useAuth();
+  const { canShowSettingsItem, canAccessSystemTab } = usePermissions();
 
-  // Only admin and superadmin roles can access the statements tab
-  const canAccessStatements =
-    user?.role === ROLES.ADMIN.slug || user?.role === ROLES.SUPER_ADMIN.slug;
-
-  // Redirect non-authorised users who navigate directly to /settings/system/statements
-  useEffect(() => {
-    if (activeTab === 'statements' && !canAccessStatements) {
-      navigate('/settings/system/unit_types', { replace: true });
-    }
-  }, [activeTab, canAccessStatements, navigate]);
+  const canAccessStatements = canAccessSystemTab('statements');
+  const isTabAllowed = canAccessSystemTab(activeTab);
 
   const handleTabChange = (value) => {
-    navigate(`/settings/system/${value}`);
+    if (canAccessSystemTab(value)) {
+      navigate(`/settings/system/${value}`);
+    }
   };
 
-  // Roles that don't have system settings access (e.g. analyst) get a
-  // standalone view of just the requested tab — no tab bar shown.
+  // Strictly block any system tab not explicitly permitted by the backend
+  if (!isTabAllowed) {
+    return (
+      <div className="p-8 border border-dashed rounded-xl bg-muted text-center italic text-sm text-gray-400">
+        You do not have permission to access this section.
+      </div>
+    );
+  }
+
+  // Roles without full system settings menu (e.g. analyst on bearing_capacity)
+  // get a standalone view of ONLY the backend-permitted tab — no tab bar shown.
   if (!canShowSettingsItem(SETTINGS_ITEM_IDS.SYSTEM)) {
-    // Block statements tab for non-admin roles even in standalone mode
-    if (activeTab === 'statements' && !canAccessStatements) {
-      return (
-        <div className="p-8 border border-dashed rounded-xl bg-muted text-center italic text-sm text-gray-400">
-          You do not have permission to access this section.
-        </div>
-      );
-    }
     const StandaloneComponent = TAB_COMPONENTS[activeTab];
     return (
       <div className="space-y-4">
@@ -320,7 +313,6 @@ const AdminSystemSettings = ({ id }) => {
               </Tooltip>
             </TabsTrigger>
 
-            {/* Bearing Capacity tab - uncomment when needed
             <TabsTrigger
               value="bearing_capacity"
               className="px-2 py-2 rounded-lg data-[state=active]:bg-primary data-[state=active]:text-white transition-all flex items-center gap-2"
@@ -333,12 +325,11 @@ const AdminSystemSettings = ({ id }) => {
                 </TooltipTrigger>
                 <TooltipContent className="bg-gray-900 text-white border-gray-800">
                   <p className="text-xs">
-                    Bearing capacity factors Nc, Nq and Nγ vs. friction angle φ
+                    Reference: Bearing capacity factors Nc, Nq and Nγ vs. friction angle φ
                   </p>
                 </TooltipContent>
               </Tooltip>
             </TabsTrigger>
-            */}
 
             <TabsTrigger
               value="vendors_suppliers"
@@ -492,7 +483,7 @@ const AdminSystemSettings = ({ id }) => {
 
         <TabsContent
           value="bearing_capacity"
-          className="hidden focus-visible:outline-none animate-in fade-in slide-in-from-bottom-2 duration-300"
+          className="focus-visible:outline-none animate-in fade-in slide-in-from-bottom-2 duration-300"
         >
           <AdminBearingCapacityManager />
         </TabsContent>

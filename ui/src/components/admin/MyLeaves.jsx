@@ -83,7 +83,7 @@ const MyLeaves = () => {
       const reviewerIds = [...new Set(leavesList.map((l) => l.reviewed_by).filter(Boolean))];
       if (reviewerIds.length > 0) {
         const { data: usersData } = await apiClient
-          .from('users')
+          .from('user_options')
           .select('id, full_name, username')
           .in('id', reviewerIds);
 

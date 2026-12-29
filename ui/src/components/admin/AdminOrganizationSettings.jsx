@@ -16,7 +16,7 @@ import AdminCompanyCalendar from './AdminCompanyCalendar';
 
 const AdminOrganizationSettings = ({ id }) => {
   const navigate = useNavigate();
-  const { canView } = usePermissions();
+  const { canAccessOrganizationTab } = usePermissions();
 
   const TABS_CONFIG = [
     {
@@ -69,7 +69,7 @@ const AdminOrganizationSettings = ({ id }) => {
     },
   ];
 
-  const allowedTabs = TABS_CONFIG.filter((tab) => canView(tab.view));
+  const allowedTabs = TABS_CONFIG.filter((tab) => canAccessOrganizationTab(tab.id));
   const activeTab = id && allowedTabs.find((t) => t.id === id) ? id : allowedTabs[0]?.id || '';
 
   useEffect(() => {

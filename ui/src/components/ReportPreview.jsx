@@ -3030,12 +3030,16 @@ const ReportPreview = forwardRef(function ReportPreview(
                       )}
                       {page.blocks.map((block, i) => renderBlock(block, i))}
                     </div>
-                    <div className="a4-page-footer">
-                      <span>{COMPANY_NAME}</span>
-                      <span>
-                        Report {reportId ? `#${reportId}` : '#Pending'} | Page {page.pageNumber} of{' '}
-                        {totalPages}
-                      </span>
+                    <div className="a4-page-footer flex items-center justify-between gap-4">
+                      <span className="min-w-0 flex-1 truncate">{COMPANY_NAME}</span>
+                      <div className="shrink-0 flex flex-col items-end text-right leading-tight max-w-[45%]">
+                        <span className="font-semibold text-gray-700 whitespace-nowrap">
+                          Page {page.pageNumber} of {totalPages}
+                        </span>
+                        <span className="text-[9px] text-gray-500 truncate max-w-full">
+                          Report No: {reportId || 'Pending'}
+                        </span>
+                      </div>
                     </div>
                   </div>
                 );

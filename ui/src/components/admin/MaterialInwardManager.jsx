@@ -160,7 +160,7 @@ const MaterialInwardManager = ({ initialJobId, initialJob, onClose, onSuccess })
   const fetchUsers = async () => {
     try {
       const { data, error } = await apiClient
-        .from('users')
+        .from('user_options')
         .select('id, full_name')
         .eq('is_active', true)
         .eq('role', ROLES.MRO.slug)
@@ -512,7 +512,7 @@ const MaterialInwardManager = ({ initialJobId, initialJob, onClose, onSuccess })
       // If the ID is a UUID string (not numeric), try to resolve it from the users table
       if (isNaN(userId) && user.username) {
         const { data: userData } = await apiClient
-          .from('users')
+          .from('user_options')
           .select('id')
           .eq('username', user.username)
           .maybeSingle();
@@ -663,7 +663,7 @@ const MaterialInwardManager = ({ initialJobId, initialJob, onClose, onSuccess })
         let userId = typeof user.id === 'string' ? parseInt(user.id) : user.id;
         if (isNaN(userId) && user.username) {
           const { data: userData } = await apiClient
-            .from('users')
+            .from('user_options')
             .select('id')
             .eq('username', user.username)
             .maybeSingle();

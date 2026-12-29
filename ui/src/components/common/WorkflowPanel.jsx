@@ -8,7 +8,7 @@ import { Badge } from '@/components/ui/badge';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 import { APP_CONFIG } from '@/data/config';
 import { useWorkflowConfig } from '@/contexts/WorkflowContext';
-import { useAuth } from '@/contexts/AuthContext';
+import { usePermissions } from '@/hooks/usePermissions';
 import {
   CheckCircle2,
   Circle,
@@ -21,7 +21,7 @@ import {
 
 const WorkflowPanel = ({ jobId, currentStatus, onTransition, onActionClick, isReloading = false }) => {
   const navigate = useNavigate();
-  const { isAdmin } = useAuth();
+  const { hasCapability } = usePermissions();
   const { workflow } = useWorkflowConfig();
   const { getAvailableActions, performAction, revertState, loading } = useWorkflow(
     jobId,
@@ -94,7 +94,7 @@ const WorkflowPanel = ({ jobId, currentStatus, onTransition, onActionClick, isRe
             </span>
           </CardTitle>
           <div className="flex gap-2 items-center">
-            {canGoBack && isAdmin() && (
+            {canGoBack && hasCapability('can_revert_workflow') && (
               <Tooltip>
                 <TooltipTrigger asChild>
                   <Button

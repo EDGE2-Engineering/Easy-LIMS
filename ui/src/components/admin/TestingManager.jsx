@@ -34,6 +34,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { AppDatePicker } from '@/components/ui/AppDatePicker';
 import { useToast } from '@/components/ui/use-toast';
 import { useAuth } from '@/contexts/AuthContext';
+import { usePermissions } from '@/hooks/usePermissions';
 import { useSettings } from '@/contexts/SettingsContext';
 import { computeSoilSbcValues, computeRockSbcValues } from '@/utils/sbcCalculators';
 import { format } from 'date-fns';
@@ -446,7 +447,9 @@ const TestingManager = ({
   const [entryMode, setEntryMode] = useState('Drilling'); // 'Manual' or 'Drilling'
   const [rlValuesNote, setRlValuesNote] = useState('R.L. Values are assumed.');
   const { toast } = useToast();
-  const { user, isAdmin } = useAuth();
+  const { user, isStandard } = useAuth();
+  const { hasCapability } = usePermissions();
+  const canAccessAllTestTypes = hasCapability('can_access_all_test_types');
   const { settings } = useSettings();
 
   useEffect(() => {
@@ -711,7 +714,7 @@ const TestingManager = ({
       let userId = typeof user.id === 'string' ? parseInt(user.id) : user.id;
       if (isNaN(userId) && user.username) {
         const { data: userData } = await apiClient
-          .from('users')
+          .from('user_options')
           .select('id')
           .eq('username', user.username)
           .maybeSingle();
@@ -847,17 +850,16 @@ const TestingManager = ({
     }
   });
 
-  const isAnalyst = user?.role === ROLES.ANALYST.slug;
   const isSoilTech =
-    user?.role === ROLES.TECHNICIAN.slug && user?.departments?.includes('Soil Investigation');
+    isStandard() && user?.departments?.includes('Soil Investigation');
 
-  // Admin and Test Engineers see all categories; Technicians see only authorized or already-recorded categories
+  // Authorized roles (from backend capabilities) see all categories; Technicians see only authorized or already-recorded categories
   const visibleCategories =
-    isAdmin() || isAnalyst
+    canAccessAllTestTypes
       ? allCategories
       : allCategories.filter((c) => {
           if (inwardFieldTests.includes(c) || FIELD_TESTS_NO_SAMPLES.includes(c)) return true;
-          if (user?.role !== ROLES.TECHNICIAN.slug) return false;
+          if (!isStandard()) return false;
 
           // Check if it's geotech (Soil Investigation)
           const isGeotechCategory = getMaterialAndForms(c).isGeotech;
@@ -4615,7 +4617,7 @@ const TestingManager = ({
                               ...new Set([...assignedTestTypes, ...dataTestTypes]),
                             ];
 
-                            const visibleTestTypes = isAdmin() || isAnalyst
+                            const visibleTestTypes = canAccessAllTestTypes
                               ? testTypes
                               : testTypes.filter((testName) => {
                                   const testDef = labTests.find((t) => t.testType === testName);

@@ -222,13 +222,6 @@ const Navbar = ({ isDirty = false, isSaving = false }) => {
       label: 'Clients',
       icon: BriefcaseBusiness,
     },
-    {
-      navItemId: NAV_ITEM_IDS.BEARING_CAPACITY,
-      view: VIEWS.SETTINGS,
-      path: '/settings/system/bearing_capacity',
-      label: 'Bearing Capacity',
-      icon: Calculator,
-    },
   ];
 
   const SETTINGS_SUB_ITEMS = [

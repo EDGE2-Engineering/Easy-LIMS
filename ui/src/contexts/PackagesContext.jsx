@@ -36,7 +36,7 @@ const PackagesProvider = ({ children }) => {
         const userIds = [...new Set(pkgList.map((p) => p.user_id || p.created_by).filter(Boolean))];
         if (userIds.length > 0) {
           const { data: uData } = await apiClient
-            .from('users')
+            .from('user_options')
             .select('id, full_name')
             .in('id', userIds);
 

@@ -1,13 +1,14 @@
 import { useState, useCallback } from 'react';
 import { apiClient } from '@/lib/apiClient';
-import { APP_CONFIG, WORKFLOW_STATES, ROLES } from '@/data/config';
 import { useAuth } from '@/contexts/AuthContext';
+import { usePermissions } from '@/hooks/usePermissions';
 import { useWorkflowConfig } from '@/contexts/WorkflowContext';
 import { toast } from '@/components/ui/use-toast';
 import { logAudit } from '@/lib/auditLog';
 
 export const useWorkflow = (jobId, currentState) => {
   const { user } = useAuth();
+  const { canPerformAction } = usePermissions();
   const { workflow } = useWorkflowConfig();
   const [loading, setLoading] = useState(false);
 
@@ -15,13 +16,10 @@ export const useWorkflow = (jobId, currentState) => {
     if (!currentState || !workflow.states[currentState]) return [];
 
     const stateConfig = workflow.states[currentState];
-    return (stateConfig.actions || []).filter((action) => {
-      // Admin and Super Admin can perform all workflow actions
-      if (user?.role === ROLES.SUPER_ADMIN.slug || user?.role === ROLES.ADMIN.slug) return true;
-      // Check if user role matches one of the allowed roles for this action
-      return action.roles.includes(user?.role);
-    });
-  }, [currentState, user?.role]);
+    return (stateConfig.actions || []).filter((action) =>
+      canPerformAction(currentState, action.id)
+    );
+  }, [currentState, workflow.states, canPerformAction]);
 
   const performAction = async (actionId, remarks = '') => {
     const action = getAvailableActions().find((a) => a.id === actionId);
@@ -40,7 +38,7 @@ export const useWorkflow = (jobId, currentState) => {
       let userId = typeof user.id === 'string' ? parseInt(user.id) : user.id;
       if (isNaN(userId) && user.username) {
         const { data: userData } = await apiClient
-          .from('users')
+          .from('user_options')
           .select('id')
           .eq('username', user.username)
           .maybeSingle();
@@ -115,7 +113,7 @@ export const useWorkflow = (jobId, currentState) => {
       let userId = typeof user.id === 'string' ? parseInt(user.id) : user.id;
       if (isNaN(userId) && user.username) {
         const { data: userData } = await apiClient
-          .from('users')
+          .from('user_options')
           .select('id')
           .eq('username', user.username)
           .maybeSingle();

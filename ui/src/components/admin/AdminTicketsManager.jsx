@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { apiClient, authFetch } from '@/lib/apiClient';
 import { useAuth } from '@/contexts/AuthContext';
+import { usePermissions } from '@/hooks/usePermissions';
 import { useToast } from '@/components/ui/use-toast';
 import { DEPARTMENTS, ROLES, TICKET_STATUSES } from '@/data/config';
 import { Badge } from '@/components/ui/badge';
@@ -271,7 +272,10 @@ const StatusMultiSelect = ({ selected, onChange }) => {
 };
 
 export default function AdminTicketsManager({ id: propId }) {
-  const { user, isAdmin } = useAuth();
+  const { user } = useAuth();
+  const { hasCapability } = usePermissions();
+  const canManageTickets = hasCapability('can_manage_tickets');
+  const canDeleteTickets = hasCapability('can_delete_tickets');
   const { toast } = useToast();
   const navigate = useNavigate();
   const { id: paramId } = useParams();
@@ -382,7 +386,7 @@ export default function AdminTicketsManager({ id: propId }) {
       const creatorIds = [...new Set(list.map((t) => t.created_by).filter(Boolean))];
       if (creatorIds.length > 0) {
         const { data: usersData } = await apiClient
-          .from('users')
+          .from('user_options')
           .select('id, full_name, role, username')
           .in('id', creatorIds);
 
@@ -418,7 +422,7 @@ export default function AdminTicketsManager({ id: propId }) {
       let ticket = data;
       if (ticket && ticket.created_by) {
         const { data: userData } = await apiClient
-          .from('users')
+          .from('user_options')
           .select('id, full_name, role, username')
           .eq('id', ticket.created_by)
           .maybeSingle();
@@ -463,7 +467,7 @@ export default function AdminTicketsManager({ id: propId }) {
       const authorIds = [...new Set(commentsData.map((c) => c.author_id).filter(Boolean))];
       if (authorIds.length > 0) {
         const { data: usersData } = await apiClient
-          .from('users')
+          .from('user_options')
           .select('id, full_name, role, username')
           .in('id', authorIds);
 
@@ -504,7 +508,7 @@ export default function AdminTicketsManager({ id: propId }) {
       const userIds = [...new Set(historyData.map((h) => h.user_id).filter(Boolean))];
       if (userIds.length > 0) {
         const { data: usersData } = await apiClient
-          .from('users')
+          .from('user_options')
           .select('id, full_name, role, username')
           .in('id', userIds);
 
@@ -872,13 +876,13 @@ export default function AdminTicketsManager({ id: propId }) {
 
   const canUserChangeStatus = (ticket) => {
     if (!ticket) return false;
-    if (isAdmin()) return true;
+    if (canManageTickets) return true;
     return ticket.created_by === user.id;
   };
 
   const getAllowedStatuses = (ticket) => {
     if (!ticket) return [];
-    if (isAdmin()) return Object.values(TICKET_STATUSES);
+    if (canManageTickets) return Object.values(TICKET_STATUSES);
     if (ticket.created_by === user.id) return [
       TICKET_STATUSES.OPEN,
       TICKET_STATUSES.NEED_MORE_DETAILS,
@@ -892,7 +896,7 @@ export default function AdminTicketsManager({ id: propId }) {
 
   const canUserEditTicket = (ticket) => {
     if (!ticket) return false;
-    return isAdmin() || ticket.created_by === user.id;
+    return canManageTickets || ticket.created_by === user.id;
   };
 
   // ─────────────────────────── Filter / Sort / Paginate ─────────────────────
@@ -1487,7 +1491,7 @@ export default function AdminTicketsManager({ id: propId }) {
             >
               <ArrowLeft className="w-4 h-4" /> Back to List
             </Button>
-            {user?.role === ROLES.SUPER_ADMIN.slug && (
+            {canDeleteTickets && (
               <Button
                 variant="ghost"
                 size="sm"

@@ -16,6 +16,7 @@ import { apiClient } from '@/lib/apiClient';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { usePermissions } from '@/hooks/usePermissions';
 import { useToast } from '@/components/ui/use-toast';
 import {
   AlertDialog,
@@ -106,9 +107,9 @@ const countActive = (f) =>
 
 const AdminBankStatementsManager = () => {
   const { toast } = useToast();
-  const { user } = useAuth();
+  const { hasCapability } = usePermissions();
 
-  const canAccess = user?.role === ROLES.ADMIN.slug || user?.role === ROLES.SUPER_ADMIN.slug;
+  const canAccess = hasCapability('can_access_bank_statements');
 
   if (!canAccess) {
     return (

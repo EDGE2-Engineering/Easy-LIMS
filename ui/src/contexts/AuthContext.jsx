@@ -6,8 +6,26 @@ import { useToast } from '@/components/ui/use-toast';
 
 const AuthContext = createContext();
 
+const EMPTY_PERMISSIONS = Object.freeze({
+  role: '',
+  is_super_admin: false,
+  is_admin: false,
+  is_standard: false,
+  default_route: '/',
+  views: [],
+  nav_items: [],
+  navbar_actions: [],
+  settings_items: [],
+  allowed_settings_sub_views: [],
+  allowed_system_tabs: [],
+  allowed_organization_tabs: [],
+  workflow_actions: {},
+  capabilities: {},
+});
+
 const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
+  const [permissions, setPermissions] = useState(EMPTY_PERMISSIONS);
   const [profile, setProfile] = useState(null);
   const [loading, setLoading] = useState(true);
   const { toast } = useToast();
@@ -31,6 +49,7 @@ const AuthProvider = ({ children }) => {
       }
     } catch (_) { /* best-effort */ }
     setUser(null);
+    setPermissions(EMPTY_PERMISSIONS);
     localStorage.removeItem(STORAGE_KEYS.AUTH_TOKEN);
     localStorage.removeItem(STORAGE_KEYS.LAST_ACTIVITY);
   }, []);
@@ -76,6 +95,7 @@ const AuthProvider = ({ children }) => {
         };
 
         setUser(sessionUser);
+        setPermissions(data.permissions || userData.permissions || EMPTY_PERMISSIONS);
         localStorage.setItem(STORAGE_KEYS.LAST_ACTIVITY, Date.now().toString());
 
         // Send login notification
@@ -103,6 +123,7 @@ const AuthProvider = ({ children }) => {
           if (!response.ok) {
             localStorage.removeItem(STORAGE_KEYS.AUTH_TOKEN);
             setUser(null);
+            setPermissions(EMPTY_PERMISSIONS);
             if (response.status === 401) {
               toast({
                 title: 'Session Expired',
@@ -115,6 +136,7 @@ const AuthProvider = ({ children }) => {
             if (userData && userData.is_active === false) {
               localStorage.removeItem(STORAGE_KEYS.AUTH_TOKEN);
               setUser(null);
+              setPermissions(EMPTY_PERMISSIONS);
               toast({
                 title: 'Account Deactivated',
                 description: 'Your account is no longer active.',
@@ -135,6 +157,7 @@ const AuthProvider = ({ children }) => {
                 role: userData.role || '',
               };
               setUser(sessionUser);
+              setPermissions(userData.permissions || EMPTY_PERMISSIONS);
               localStorage.setItem(STORAGE_KEYS.LAST_ACTIVITY, Date.now().toString());
             }
           }
@@ -142,10 +165,12 @@ const AuthProvider = ({ children }) => {
           console.error('Failed to verify session', e);
           localStorage.removeItem(STORAGE_KEYS.AUTH_TOKEN);
           setUser(null);
+          setPermissions(EMPTY_PERMISSIONS);
         }
       } else {
         localStorage.removeItem(STORAGE_KEYS.AUTH_TOKEN);
         setUser(null);
+        setPermissions(EMPTY_PERMISSIONS);
       }
       setLoading(false);
     };
@@ -157,6 +182,7 @@ const AuthProvider = ({ children }) => {
     const handleStorageChange = (e) => {
       if (e.key === STORAGE_KEYS.AUTH_TOKEN && !e.newValue) {
         setUser(null);
+        setPermissions(EMPTY_PERMISSIONS);
       }
     };
     window.addEventListener('storage', handleStorageChange);
@@ -208,16 +234,15 @@ const AuthProvider = ({ children }) => {
     };
   }, [user, logout, toast, INACTIVITY_TIMEOUT]);
 
-  const isSuperAdmin = useCallback(() => user?.role === ROLES.SUPER_ADMIN.slug, [user?.role]);
-  const isAdmin = useCallback(
-    () => user?.role === ROLES.ADMIN.slug || user?.role === ROLES.SUPER_ADMIN.slug,
-    [user?.role]
-  );
-  const isStandard = useCallback(() => user?.role === ROLES.TECHNICIAN.slug, [user?.role]);
+  // All role flags come strictly from backend-resolved permissions
+  const isSuperAdmin = useCallback(() => Boolean(permissions?.is_super_admin), [permissions?.is_super_admin]);
+  const isAdmin = useCallback(() => Boolean(permissions?.is_admin), [permissions?.is_admin]);
+  const isStandard = useCallback(() => Boolean(permissions?.is_standard), [permissions?.is_standard]);
 
   const contextValue = useMemo(
     () => ({
       user,
+      permissions,
       roles: ROLES,
       loading,
       login,
@@ -226,7 +251,7 @@ const AuthProvider = ({ children }) => {
       isAdmin,
       isStandard,
     }),
-    [user, loading, login, logout, isSuperAdmin, isAdmin, isStandard]
+    [user, permissions, loading, login, logout, isSuperAdmin, isAdmin, isStandard]
   );
 
   return <AuthContext.Provider value={contextValue}>{children}</AuthContext.Provider>;

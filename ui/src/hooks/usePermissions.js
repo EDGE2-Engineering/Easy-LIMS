@@ -1,84 +1,143 @@
+import { useCallback } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
-import { useWorkflowConfig } from '@/contexts/WorkflowContext';
-import { APP_CONFIG, ROLES, VIEWS } from '@/data/config';
+import { VIEWS } from '@/data/config';
 
+const SETTINGS_SUB_VIEWS = new Set([
+  'settings',
+  'system',
+  'users',
+  'clients',
+  'client_pricing',
+  'field_tests',
+  'lab_tests',
+  'packages',
+  'sampling',
+  'utilities',
+  'organization',
+  'email',
+]);
+
+/**
+ * Dumb UI permission hook: reads strictly from backend-resolved `permissions`
+ * returned by /api/auth/login and /api/auth/me. Performs zero client-side role
+ * logic or lookups against static role tables.
+ */
 export const usePermissions = () => {
-  const { user, roles } = useAuth();
-  const { workflow } = useWorkflowConfig();
+  const { user, permissions } = useAuth();
 
-  const canView = (viewName) => {
-    if (!user || !user.role) return false;
+  const canAccessSystemTab = useCallback(
+    (tabId) => {
+      if (!user || !permissions) return false;
+      const targetTab = tabId || 'unit_types';
+      return Array.isArray(permissions.allowed_system_tabs)
+        ? permissions.allowed_system_tabs.includes(targetTab)
+        : false;
+    },
+    [user, permissions]
+  );
 
-    const allowedViews = APP_CONFIG.viewPermissions[user.role] || [];
+  const canAccessOrganizationTab = useCallback(
+    (tabId) => {
+      if (!user || !permissions) return false;
+      const allowed = Array.isArray(permissions.allowed_organization_tabs)
+        ? permissions.allowed_organization_tabs
+        : [];
+      if (!tabId) return allowed.length > 0;
+      return allowed.includes(tabId);
+    },
+    [user, permissions]
+  );
 
-    if (viewName === VIEWS.ORGANIZATION) {
-      return (
-        allowedViews.includes(VIEWS.EXPENSES) ||
-        allowedViews.includes(VIEWS.WORK_LOG) ||
-        allowedViews.includes(VIEWS.APPROVALS) ||
-        allowedViews.includes(VIEWS.SETTINGS)
-      );
-    }
+  const canView = useCallback(
+    (viewName, subView = null, id = null) => {
+      if (!user || !permissions || !viewName) return false;
 
-    return allowedViews.includes(viewName);
-  };
+      const allowedViews = Array.isArray(permissions.views) ? permissions.views : [];
+      if (!allowedViews.includes(viewName)) return false;
 
-  const canPerformAction = (state, actionId) => {
-    if (!user || !user.role) return false;
-    const stateConfig = workflow.states[state];
-    if (!stateConfig) return false;
+      if (subView && SETTINGS_SUB_VIEWS.has(subView)) {
+        const allowedSubViews = Array.isArray(permissions.allowed_settings_sub_views)
+          ? permissions.allowed_settings_sub_views
+          : [];
+        if (!allowedSubViews.includes(subView)) return false;
 
-    const action = stateConfig.actions.find((a) => a.id === actionId);
-    return action && action.roles.includes(user.role);
-  };
+        if (subView === 'system' || subView === 'settings') {
+          return canAccessSystemTab(id || 'unit_types');
+        }
+        if (subView === 'users') {
+          return canAccessSystemTab('users');
+        }
+        if (subView === 'organization') {
+          return canAccessOrganizationTab(id);
+        }
+      }
 
-  const canShowNavbarAction = (actionId) => {
-    if (!user || !user.role) return false;
-    const allowedActions = APP_CONFIG.navbar.permissions[user.role] || [];
-    return allowedActions.includes(actionId);
-  };
+      if (viewName === VIEWS.ORGANIZATION) {
+        return canAccessOrganizationTab(id);
+      }
 
-  /**
-   * Returns true if the current role's navItems list includes the given item ID.
-   * Falls back to viewPermissions-based canView() when the role has no explicit list.
-   * @param {string} itemId  – one of NAV_ITEM_IDS values
-   * @param {string} viewName – the VIEWS value used as a fallback
-   */
-  const canShowNavItem = (itemId, viewName) => {
-    if (!user || !user.role) return false;
-    const roleList = APP_CONFIG.navbar.navItems?.[user.role];
-    if (Array.isArray(roleList)) {
-      return roleList.includes(itemId);
-    }
-    // Fallback: use the view-based permission
-    return viewName ? canView(viewName) : false;
-  };
+      return true;
+    },
+    [user, permissions, canAccessSystemTab, canAccessOrganizationTab]
+  );
 
-  /**
-   * Returns true if the current role's settingsItems list includes the given item ID.
-   * Falls back to viewPermissions-based logic when the role has no explicit list.
-   * @param {string} itemId   – one of SETTINGS_ITEM_IDS values
-   * @param {string|string[]} viewName – the VIEWS value(s) used as a fallback
-   */
-  const canShowSettingsItem = (itemId, viewName) => {
-    if (!user || !user.role) return false;
-    const roleList = APP_CONFIG.navbar.settingsItems?.[user.role];
-    if (Array.isArray(roleList)) {
-      return roleList.includes(itemId);
-    }
-    // Fallback: use the view-based permission
-    if (Array.isArray(viewName)) {
-      return viewName.some((v) => canView(v));
-    }
-    return viewName ? canView(viewName) : canView(VIEWS.SETTINGS);
-  };
+  const canPerformAction = useCallback(
+    (state, actionId) => {
+      if (!user || !permissions || !state || !actionId) return false;
+      const stateActions = permissions.workflow_actions?.[state];
+      return Array.isArray(stateActions) ? stateActions.includes(actionId) : false;
+    },
+    [user, permissions]
+  );
+
+  const canShowNavbarAction = useCallback(
+    (actionId) => {
+      if (!user || !permissions) return false;
+      return Array.isArray(permissions.navbar_actions)
+        ? permissions.navbar_actions.includes(actionId)
+        : false;
+    },
+    [user, permissions]
+  );
+
+  const canShowNavItem = useCallback(
+    (itemId) => {
+      if (!user || !permissions) return false;
+      return Array.isArray(permissions.nav_items)
+        ? permissions.nav_items.includes(itemId)
+        : false;
+    },
+    [user, permissions]
+  );
+
+  const canShowSettingsItem = useCallback(
+    (itemId) => {
+      if (!user || !permissions) return false;
+      return Array.isArray(permissions.settings_items)
+        ? permissions.settings_items.includes(itemId)
+        : false;
+    },
+    [user, permissions]
+  );
+
+  const hasCapability = useCallback(
+    (capabilityName) => {
+      if (!user || !permissions) return false;
+      return Boolean(permissions.capabilities?.[capabilityName]);
+    },
+    [user, permissions]
+  );
 
   return {
     canView,
+    canAccessSystemTab,
+    canAccessOrganizationTab,
     canPerformAction,
     canShowNavbarAction,
     canShowNavItem,
     canShowSettingsItem,
+    hasCapability,
+    defaultRoute: permissions?.default_route || '/',
     role: user?.role,
     departments: user?.departments || [],
   };

@@ -38,6 +38,7 @@ import { Label } from '@/components/ui/label';
 import { useToast } from '@/components/ui/use-toast';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '@/contexts/AuthContext';
+import { usePermissions } from '@/hooks/usePermissions';
 import {
   Select,
   SelectContent,
@@ -208,8 +209,10 @@ const JobsManager = ({ id }) => {
   const { toast } = useToast();
   const navigate = useNavigate();
   const { user, isAdmin, loading: authLoading } = useAuth();
-  const canModify = isAdmin() || user?.role === ROLES.MRO.slug;
-  const isAnalyst = user?.role === ROLES.ANALYST.slug;
+  const { hasCapability } = usePermissions();
+  const canModify = hasCapability('can_modify_jobs');
+  const canDeleteJobs = hasCapability('can_delete_jobs');
+  const canViewAllJobs = hasCapability('can_view_all_jobs');
   const { workflow } = useWorkflowConfig();
 
   const [editingRecord, setEditingRecord] = useState(null);
@@ -285,7 +288,7 @@ const JobsManager = ({ id }) => {
       if (isNaN(userId)) {
         // Last resort: look up by username if ID is somehow invalid
         const { data: u } = await apiClient
-          .from('users')
+          .from('user_options')
           .select('id')
           .eq('username', user.username)
           .maybeSingle();
@@ -300,10 +303,7 @@ const JobsManager = ({ id }) => {
         .maybeSingle();
 
       const assignPromise = (async () => {
-        if (
-          !isAdmin() &&
-          (user?.role === ROLES.ANALYST.slug || user?.role === ROLES.TECHNICIAN.slug)
-        ) {
+        if (!canViewAllJobs) {
           const { data: assignments, error: assignError } = await apiClient
             .from('job_to_technicians')
             .select('id')
@@ -330,11 +330,8 @@ const JobsManager = ({ id }) => {
       }
 
       if (data) {
-        // Security check for analysts and technicians
-        if (
-          !isAdmin() &&
-          (user?.role === ROLES.ANALYST.slug || user?.role === ROLES.TECHNICIAN.slug)
-        ) {
+        // Assignment guard (also strictly enforced on the backend)
+        if (!canViewAllJobs) {
           if (assignRes.assignError || !assignRes.assignments || assignRes.assignments.length === 0) {
             console.error('Access Denied Check:', {
               actualJobId: data.id,
@@ -378,7 +375,7 @@ const JobsManager = ({ id }) => {
       let userId = typeof user.id === 'string' ? parseInt(user.id) : user.id;
       if (isNaN(userId) && user.username) {
         const { data: userData } = await apiClient
-          .from('users')
+          .from('user_options')
           .select('id')
           .eq('username', user.username)
           .maybeSingle();
@@ -541,7 +538,7 @@ const JobsManager = ({ id }) => {
       const techIds = [...new Set((rawAssignments || []).map((r) => r.technician_id).filter(Boolean))];
       if (techIds.length > 0) {
         const { data: techUsers } = await apiClient
-          .from('users')
+          .from('user_options')
           .select('id, full_name, username, role, departments')
           .in('id', techIds);
 
@@ -600,7 +597,7 @@ const JobsManager = ({ id }) => {
 
         const [uDataRes, cDataRes] = await Promise.all([
           userIds.length > 0
-            ? apiClient.from('users').select('id, full_name').in('id', userIds)
+            ? apiClient.from('user_options').select('id, full_name').in('id', userIds)
             : Promise.resolve({ data: [] }),
           centerIds.length > 0
             ? apiClient.from('collection_centers').select('id, name').in('id', centerIds)
@@ -678,26 +675,7 @@ const JobsManager = ({ id }) => {
         query = query.lte('created_at', filterDateEnd);
       }
 
-      if (!isAdmin() && user?.role !== ROLES.MRO.slug) {
-        let userId = typeof user.id === 'string' ? parseInt(user.id) : user.id;
-        if (isNaN(userId)) userId = -1;
-
-        if (user?.role === ROLES.ANALYST.slug || user?.role === ROLES.TECHNICIAN.slug) {
-          const { data: assignments } = await apiClient
-            .from('job_to_technicians')
-            .select('job_id')
-            .eq('technician_id', userId);
-
-          const assignedJobIds = (assignments || []).map((a) => a.job_id);
-          if (assignedJobIds.length > 0) {
-            query = query.in('id', assignedJobIds);
-          } else {
-            query = query.eq('id', 0);
-          }
-        } else {
-          query = query.eq('created_by', userId);
-        }
-      }
+      // Backend strictly filters jobs for non-privileged roles; no client-side role filter needed.
 
       const { data: rawJobs, count, error } = await query;
       if (error) throw error;
@@ -1039,7 +1017,7 @@ const JobsManager = ({ id }) => {
       let userId = typeof user.id === 'string' ? parseInt(user.id) : user.id;
       if (isNaN(userId) && user.username) {
         const { data: userData } = await apiClient
-          .from('users')
+          .from('user_options')
           .select('id')
           .eq('username', user.username)
           .maybeSingle();
@@ -1205,7 +1183,7 @@ const JobsManager = ({ id }) => {
         // If the ID is a UUID string (not numeric), try to resolve it from the users table
         if (isNaN(userId) && user.username) {
           const { data: userData } = await apiClient
-            .from('users')
+            .from('user_options')
             .select('id')
             .eq('username', user.username)
             .maybeSingle();
@@ -1238,7 +1216,7 @@ const JobsManager = ({ id }) => {
         let userId = typeof user.id === 'string' ? parseInt(user.id) : user.id;
         if (isNaN(userId) && user.username) {
           const { data: userData } = await apiClient
-            .from('users')
+            .from('user_options')
             .select('id')
             .eq('username', user.username)
             .maybeSingle();
@@ -1611,7 +1589,7 @@ const JobsManager = ({ id }) => {
                 </span>
               )}
             </Button>
-            {!isAddingNew && canModify && isAdmin() && (
+            {!isAddingNew && canModify && canDeleteJobs && (
               <Button
                 variant="ghost"
                 size="sm"
@@ -2295,7 +2273,7 @@ const JobsManager = ({ id }) => {
               {Object.values(WORKFLOW_STATES).indexOf(editingRecord.status) >=
                 Object.values(WORKFLOW_STATES).indexOf(WORKFLOW_STATES.TECHNICIANS_ASSIGNED) && (
                 <div className="bg-white !mt-2 rounded-2xl shadow-sm bg-white p-4 rounded-sm border border-gray-100 shadow-sm block">
-                  {(canModify || user?.role === ROLES.MRO.slug) && (
+                  {canModify && (
                     <div className="flex justify-between items-center mb-6">
                       <h3 className="text-sm font-bold text-gray-500 dark:text-muted-foreground uppercase tracking-wider flex items-center gap-2">
                         <UserPlus className="w-4 h-4" /> Technician Assignments
@@ -2989,7 +2967,7 @@ const JobsManager = ({ id }) => {
                           </TooltipContent>
                         </Tooltip>
 
-                        {isAdmin() && (
+                        {canDeleteJobs && (
                           <Tooltip>
                             <TooltipTrigger asChild>
                               <Button
