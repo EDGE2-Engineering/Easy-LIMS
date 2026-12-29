@@ -406,7 +406,7 @@ const NewQuotationPage = () => {
 
   const handleBack = () => {
     if (linkedJobId) {
-      navigate(`/settings/jobs/${encodeId(linkedJobId)}`);
+      navigate(`/jobs/${encodeId(linkedJobId)}`);
     } else {
       navigate('/');
     }

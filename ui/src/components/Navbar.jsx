@@ -154,64 +154,64 @@ const Navbar = ({ isDirty = false, isSaving = false }) => {
     {
       navItemId: NAV_ITEM_IDS.DASHBOARD,
       view: VIEWS.DASHBOARD,
-      path: '/settings/dashboard',
+      path: '/dashboard',
       label: 'Dashboard',
       icon: LayoutDashboard,
     },
     {
       navItemId: NAV_ITEM_IDS.ANALYST_DASHBOARD,
       view: VIEWS.ANALYST_DASHBOARD,
-      path: '/settings/analyst_dashboard',
+      path: '/analyst_dashboard',
       label: 'Dashboard',
       icon: LayoutDashboard,
     },
     {
       navItemId: NAV_ITEM_IDS.ACCOUNTS_DASHBOARD,
       view: VIEWS.ACCOUNTS_DASHBOARD,
-      path: '/settings/accounts_dashboard',
+      path: '/accounts_dashboard',
       label: 'Dashboard',
       icon: LayoutDashboard,
     },
     {
       navItemId: NAV_ITEM_IDS.TECHNICIAN_DASHBOARD,
       view: VIEWS.TECHNICIAN_DASHBOARD,
-      path: '/settings/technician_dashboard',
+      path: '/technician_dashboard',
       label: 'Dashboard',
       icon: LayoutDashboard,
     },
     {
       navItemId: NAV_ITEM_IDS.MRO_DASHBOARD,
       view: VIEWS.MRO_DASHBOARD,
-      path: '/settings/mro_dashboard',
+      path: '/mro_dashboard',
       label: 'Dashboard',
       icon: LayoutDashboard,
     },
     {
       navItemId: NAV_ITEM_IDS.HR_DASHBOARD,
       view: VIEWS.HR_DASHBOARD,
-      path: '/settings/hr_dashboard',
+      path: '/hr_dashboard',
       label: 'Dashboard',
       icon: LayoutDashboard,
     },
     {
       navItemId: NAV_ITEM_IDS.JOBS,
       view: VIEWS.JOBS,
-      path: '/settings/jobs',
+      path: '/jobs',
       label: 'Jobs',
       icon: Briefcase,
     },
-    // { navItemId: 'testing', view: VIEWS.TESTING, path: '/settings/testing', label: 'Testing', icon: TestTube },
+    // { navItemId: 'testing', view: VIEWS.TESTING, path: '/testing', label: 'Testing', icon: TestTube },
     {
       navItemId: NAV_ITEM_IDS.DOCUMENTS,
       view: VIEWS.DOCUMENTS,
-      path: '/settings/documents',
+      path: '/documents',
       label: 'Documents',
       icon: Files,
     },
     {
       navItemId: NAV_ITEM_IDS.EXPENSES,
       view: VIEWS.EXPENSES,
-      path: '/settings/expenses',
+      path: '/expenses',
       label: 'Expenses',
       icon: IndianRupee,
     },
@@ -322,21 +322,24 @@ const Navbar = ({ isDirty = false, isSaving = false }) => {
 
   const canShowSettings = visibleSettingsSubItems.length > 0;
 
+  const isSettingsDropdownActive = () => {
+    const isTopLevelNavActive = navItems.some(
+      (item) =>
+        location.pathname === item.path ||
+        (item.path !== '/' && location.pathname.startsWith(`${item.path}/`))
+    );
+    return (
+      (location.pathname.startsWith('/settings') && !isTopLevelNavActive) ||
+      location.pathname.startsWith('/field-test/') ||
+      location.pathname.startsWith('/lab-test/')
+    );
+  };
+
   const isActive = (path, id) => {
-    if (path === '/settings/clients') {
-      const isManagementTab = ALL_NAV_ITEMS.some((item) => location.pathname.startsWith(item.path));
-
-      return (
-        (location.pathname.startsWith('/settings') && !isManagementTab) ||
-        location.pathname.startsWith('/field-test/') ||
-        location.pathname.startsWith('/lab-test/')
-      );
-    }
-
     if (id === 'utilities') {
       return location.pathname === path || location.pathname.startsWith('/settings/utilities');
     }
-    return location.pathname === path;
+    return location.pathname === path || location.pathname.startsWith(`${path}/`);
   };
 
   return (
@@ -363,11 +366,12 @@ const Navbar = ({ isDirty = false, isSaving = false }) => {
             {navItems.map((item) => {
               const active = isActive(item.path);
               const descriptions = {
-                '/settings/dashboard': 'Overview of laboratory operations and metrics',
-                '/settings/jobs': 'Manage laboratory testing jobs',
+                '/dashboard': 'Overview of laboratory operations and metrics',
+                '/jobs': 'Manage laboratory testing jobs',
                 '/settings/utilities': 'Access helpful calculation utilities',
-                '/settings/testing': 'Laboratory testing workflow and data entry',
-                '/settings/documents': 'For accounts team to create quotes and invoices',
+                '/testing': 'Laboratory testing workflow and data entry',
+                '/documents': 'For accounts team to create quotes and invoices',
+                '/expenses': 'Manage and track organizational expenses',
                 '/settings/clients': 'Manage and track client database and contact information',
               };
 
@@ -402,13 +406,13 @@ const Navbar = ({ isDirty = false, isSaving = false }) => {
                     <button
                       onClick={() => setSettingsDropdownOpen(!settingsDropdownOpen)}
                       className={`flex items-center space-x-2 px-4 py-3 rounded-xl transition-all text-sm font-semibold ${
-                        isActive('/settings/clients')
+                        isSettingsDropdownActive()
                           ? 'bg-primary text-white shadow-sm'
                           : 'text-gray-600 hover:text-primary hover:bg-gray-300'
                       }`}
                     >
                       <Settings
-                        className={`w-4 h-4 ${isActive('/settings/clients') ? 'text-white' : ''}`}
+                        className={`w-4 h-4 ${isSettingsDropdownActive() ? 'text-white' : ''}`}
                       />
                       <span>Settings</span>
                       <ChevronDown
@@ -513,7 +517,7 @@ const Navbar = ({ isDirty = false, isSaving = false }) => {
                       {canShowNavbarAction(NAVBAR_ACTIONS.APPLY_LEAVE) && (
                         <button
                           onClick={() => {
-                            navigate('/settings/my_leaves');
+                            navigate('/my_leaves');
                             setDropdownOpen(false);
                           }}
                           className="w-full flex items-center space-x-3 px-4 py-2 text-sm font-semibold text-gray-600 hover:bg-gray-50 hover:text-primary transition-colors"
@@ -533,7 +537,7 @@ const Navbar = ({ isDirty = false, isSaving = false }) => {
 
                       <button
                         onClick={() => {
-                          navigate('/settings/tickets');
+                          navigate('/tickets');
                           setDropdownOpen(false);
                         }}
                         className="w-full flex items-center space-x-3 px-4 py-2 text-sm font-semibold text-gray-600 hover:bg-gray-50 hover:text-primary transition-colors"
@@ -640,7 +644,7 @@ const Navbar = ({ isDirty = false, isSaving = false }) => {
                 {canShowNavbarAction(NAVBAR_ACTIONS.APPLY_LEAVE) && (
                   <button
                     onClick={() => {
-                      navigate('/settings/my_leaves');
+                      navigate('/my_leaves');
                       setMobileMenuOpen(false);
                     }}
                     className="w-full flex items-center space-x-3 p-4 rounded-2xl text-sm font-bold text-gray-600 hover:bg-gray-50 transition-all"
@@ -660,7 +664,7 @@ const Navbar = ({ isDirty = false, isSaving = false }) => {
 
                 <button
                   onClick={() => {
-                    navigate('/settings/tickets');
+                    navigate('/tickets');
                     setMobileMenuOpen(false);
                   }}
                   className="w-full flex items-center space-x-3 p-4 rounded-2xl text-sm font-bold text-gray-600 hover:bg-gray-50 transition-all"

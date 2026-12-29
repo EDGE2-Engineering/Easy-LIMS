@@ -23,7 +23,7 @@ class TestAdminWorkflow:
         page.click('button:has-text("Login")')
 
         # Wait for navigation to dashboard
-        expect(page).to_have_url(re.compile(r".*settings/dashboard"))
+        expect(page).to_have_url(re.compile(r".*#/dashboard"))
 
         # Wait for the dashboard loader to disappear if it exists
         page.wait_for_selector("text=Initializing Admin Dashboard...", state="hidden")
@@ -37,7 +37,7 @@ class TestAdminWorkflow:
     def test_should_list_jobs(self, page: Page):
         """Verifies jobs list page navigation and action buttons."""
         page.click('nav a:has-text("Jobs")')
-        expect(page).to_have_url(re.compile(r".*settings/jobs"))
+        expect(page).to_have_url(re.compile(r".*#/jobs"))
         expect(page.locator('button:has-text("New Job")')).to_be_visible()
         expect(page.locator("table")).to_be_visible()
 
@@ -52,7 +52,7 @@ class TestAdminWorkflow:
     def test_should_list_documents(self, page: Page):
         """Verifies documents list navigation and Create Document action button."""
         page.click('nav a:has-text("Documents")')
-        expect(page).to_have_url(re.compile(r".*settings/documents"))
+        expect(page).to_have_url(re.compile(r".*#/documents"))
         expect(page.locator('button:has-text("Create Document")')).to_be_visible()
         expect(page.locator("table")).to_be_visible()
 

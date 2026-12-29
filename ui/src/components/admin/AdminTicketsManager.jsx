@@ -442,7 +442,7 @@ export default function AdminTicketsManager({ id: propId }) {
     } catch (err) {
       console.error('Error fetching ticket details:', err);
       toast({ title: 'Error Loading Ticket', description: err.message, variant: 'destructive' });
-      navigate('/settings/tickets');
+      navigate('/tickets');
     } finally {
       setLoadingTicketDetails(false);
     }
@@ -582,7 +582,7 @@ export default function AdminTicketsManager({ id: propId }) {
         title: 'Ticket Deleted',
         description: `TKT-${ticketDetails.id} has been permanently deleted.`,
       });
-      navigate('/settings/tickets');
+      navigate('/tickets');
     } catch (err) {
       toast({ title: 'Error Deleting Ticket', description: err.message, variant: 'destructive' });
     } finally {
@@ -688,7 +688,7 @@ export default function AdminTicketsManager({ id: propId }) {
         priority: 'medium',
       });
       setTicketAttachments([]);
-      navigate('/settings/tickets');
+      navigate('/tickets');
     } catch (err) {
       toast({ title: 'Error Creating Ticket', description: err.message, variant: 'destructive' });
     } finally {
@@ -1155,7 +1155,7 @@ export default function AdminTicketsManager({ id: propId }) {
               <Button
                 variant="ghost"
                 size="icon"
-                onClick={() => navigate('/settings/tickets')}
+                onClick={() => navigate('/tickets')}
                 className="h-10 w-10 text-gray-500 hover:text-gray-900 rounded-xl"
               >
                 <ArrowLeft className="w-5 h-5" />
@@ -1172,7 +1172,7 @@ export default function AdminTicketsManager({ id: propId }) {
             <Button
               variant="ghost"
               size="icon"
-              onClick={() => navigate('/settings/tickets')}
+              onClick={() => navigate('/tickets')}
               className="h-10 w-10 text-gray-400 hover:text-gray-900 rounded-xl"
             >
               <X className="w-5 h-5" />
@@ -1295,7 +1295,7 @@ export default function AdminTicketsManager({ id: propId }) {
                 type="button"
                 variant="outline"
                 onClick={() => {
-                  navigate('/settings/tickets');
+                  navigate('/tickets');
                   setTicketAttachments([]);
                 }}
                 className="flex-1 h-12 rounded-xl font-bold text-gray-600 hover:bg-gray-50 border-gray-100"
@@ -1469,7 +1469,7 @@ export default function AdminTicketsManager({ id: propId }) {
           <div className="flex items-center gap-1.5 font-medium">
             <span
               className="hover:underline cursor-pointer"
-              onClick={() => navigate('/settings/tickets')}
+              onClick={() => navigate('/tickets')}
             >
               Tickets
             </span>
@@ -1482,7 +1482,7 @@ export default function AdminTicketsManager({ id: propId }) {
             <Button
               variant="ghost"
               size="sm"
-              onClick={() => navigate('/settings/tickets')}
+              onClick={() => navigate('/tickets')}
               className="h-8 px-2 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 flex items-center gap-1 text-xs"
             >
               <ArrowLeft className="w-4 h-4" /> Back to List
@@ -2501,7 +2501,7 @@ export default function AdminTicketsManager({ id: propId }) {
           />
         </div>
         <Button
-          onClick={() => navigate('/settings/tickets/new')}
+          onClick={() => navigate('/tickets/new')}
           className="bg-primary hover:bg-primary-dark text-white h-10 px-6 rounded-xl shadow-sm text-sm font-semibold shrink-0"
         >
           <Plus className="w-4 h-4 mr-2" /> Create Ticket
@@ -2913,7 +2913,7 @@ export default function AdminTicketsManager({ id: propId }) {
                                   variant="ghost"
                                   size="icon"
                                   className="h-7 w-7"
-                                  onClick={() => navigate(`/settings/tickets/${ticket.id}`)}
+                                  onClick={() => navigate(`/tickets/${ticket.id}`)}
                                 >
                                   <Eye className="h-4 w-4 text-blue-600" />
                                 </Button>

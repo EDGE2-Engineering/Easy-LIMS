@@ -247,7 +247,7 @@ const JobsManager = ({ id }) => {
     const activeId = decodeId(rawId);
     if (activeId) {
       if (rawId && /^\d+$/.test(String(rawId).trim())) {
-        navigate(`/settings/jobs/${encodeId(activeId)}`, { replace: true });
+        navigate(`/jobs/${encodeId(activeId)}`, { replace: true });
       }
       const existing = records.find((r) => String(r.id) === String(activeId));
       if (existing) {
@@ -348,7 +348,7 @@ const JobsManager = ({ id }) => {
               variant: 'destructive',
             });
             setEditingRecord(null);
-            navigate('/settings/jobs', { replace: true });
+            navigate('/jobs', { replace: true });
             return;
           }
         }
@@ -362,7 +362,7 @@ const JobsManager = ({ id }) => {
           variant: 'destructive',
         });
         setEditingRecord(null);
-        navigate('/settings/jobs', { replace: true });
+        navigate('/jobs', { replace: true });
       }
     } catch (err) {
       console.error('Failed to fetch job by ID:', err);
@@ -1245,7 +1245,7 @@ const JobsManager = ({ id }) => {
       if (isAddingNew) {
         setIsAddingNew(false);
         setEditingRecord(null);
-        navigate('/settings/jobs');
+        navigate('/jobs');
       } else {
         await reloadEditingRecord();
       }
@@ -1536,7 +1536,7 @@ const JobsManager = ({ id }) => {
                 // Close the detail view and navigate back to job listing
                 setEditingRecord(null);
                 setIsAddingNew(false);
-                navigate('/settings/jobs');
+                navigate('/jobs');
               }}
               className="rounded-full bg-gray-50 dark:bg-muted hover:bg-primary/10 hover:text-primary transition-all"
             >
@@ -2369,7 +2369,7 @@ const JobsManager = ({ id }) => {
                 // Close the edit view without saving
                 setEditingRecord(null);
                 setIsAddingNew(false);
-                navigate('/settings/jobs');
+                navigate('/jobs');
               }}
             >
               Cancel
@@ -2958,7 +2958,7 @@ const JobsManager = ({ id }) => {
                               variant="ghost"
                               size="icon"
                               className="h-7 w-7"
-                              onClick={() => navigate(`/settings/jobs/${encodeId(r.id)}`)}
+                              onClick={() => navigate(`/jobs/${encodeId(r.id)}`)}
                             >
                               <ArrowRight className="w-4 h-4" />
                             </Button>

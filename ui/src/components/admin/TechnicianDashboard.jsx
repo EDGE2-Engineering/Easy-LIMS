@@ -155,14 +155,14 @@ const TechnicianDashboard = () => {
               label: 'Assigned Active Jobs',
               value: activeJobsCount,
               icon: Briefcase,
-              path: '#/settings/jobs',
+              path: '#/jobs',
               tooltip: 'View all your assigned jobs',
             },
             {
               label: 'Currently Under Testing',
               value: testingJobsCount,
               icon: Beaker,
-              path: '#/settings/jobs?status=UNDER_TESTING',
+              path: '#/jobs?status=UNDER_TESTING',
               tooltip: 'View jobs currently under testing',
             },
           ].map((stat, idx) => (
@@ -223,7 +223,7 @@ const TechnicianDashboard = () => {
                         key={job.id}
                         className="p-4 hover:bg-gray-50/50 transition-colors flex justify-between items-center group cursor-pointer"
                         onClick={() => {
-                          window.location.hash = `/settings/jobs/${encodeId(job.id)}`;
+                          window.location.hash = `/jobs/${encodeId(job.id)}`;
                         }}
                       >
                         <div>

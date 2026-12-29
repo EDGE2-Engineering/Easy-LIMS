@@ -127,10 +127,10 @@ const QuickStatsWidget = ({ refreshKey }) => {
   }, [refreshKey]);
 
   const cards = [
-    { label: 'Active Jobs', value: stats.activeJobs, icon: Briefcase, path: '#/settings/jobs', trend: 'In Progress' },
-    { label: 'Ongoing Testing', value: stats.ongoingTesting, icon: Activity, path: '#/settings/jobs?status=UNDER_TESTING', trend: 'Lab Operations' },
-    { label: 'Pending Reports', value: stats.pendingReports, icon: FileText, path: '#/settings/jobs', trend: 'Awaiting Action' },
-    { label: 'Awaiting Payment', value: stats.pendingPayments, icon: IndianRupee, path: '#/settings/documents', trend: 'Documents' },
+    { label: 'Active Jobs', value: stats.activeJobs, icon: Briefcase, path: '#/jobs', trend: 'In Progress' },
+    { label: 'Ongoing Testing', value: stats.ongoingTesting, icon: Activity, path: '#/jobs?status=UNDER_TESTING', trend: 'Lab Operations' },
+    { label: 'Pending Reports', value: stats.pendingReports, icon: FileText, path: '#/jobs', trend: 'Awaiting Action' },
+    { label: 'Awaiting Payment', value: stats.pendingPayments, icon: IndianRupee, path: '#/documents', trend: 'Documents' },
     { label: 'Total Clients', value: stats.totalClients, icon: BriefcaseBusiness, path: '#/settings/clients', trend: 'Database' },
   ];
 
@@ -485,7 +485,7 @@ const ApprovalsWidget = ({ refreshKey }) => {
             </CardTitle>
             <CardDescription className="text-xs text-gray-500 font-medium">Requires management authorization</CardDescription>
           </div>
-          <a href="#/settings/approvals" className="text-xs font-bold text-primary hover:underline flex items-center gap-1">
+          <a href="#/approvals" className="text-xs font-bold text-primary hover:underline flex items-center gap-1">
             Manage <ChevronRight className="w-3.5 h-3.5" />
           </a>
         </CardHeader>
@@ -632,7 +632,7 @@ const RecentActivityWidget = ({ refreshKey }) => {
           </CardTitle>
           <CardDescription className="text-xs text-gray-500 font-medium">All activities performed across the organization today</CardDescription>
         </div>
-        <a href="#/settings/logs" className="text-xs font-bold text-primary hover:underline flex items-center gap-1">
+        <a href="#/settings/organization/audit_logs" className="text-xs font-bold text-primary hover:underline flex items-center gap-1">
           Full Log <ChevronRight className="w-3.5 h-3.5" />
         </a>
       </CardHeader>

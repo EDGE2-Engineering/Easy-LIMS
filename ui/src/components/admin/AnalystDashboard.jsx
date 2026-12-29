@@ -204,7 +204,7 @@ const AnalystDashboard = () => {
               color: 'text-primary',
               bg: 'bg-gray-50 dark:bg-gray-100',
               iconBg: 'bg-primary/10',
-              path: '#/settings/jobs',
+              path: '#/jobs',
               tooltip: 'View all your assigned jobs',
             },
             {
@@ -214,7 +214,7 @@ const AnalystDashboard = () => {
               color: 'text-primary',
               bg: 'bg-gray-50 dark:bg-gray-100',
               iconBg: 'bg-primary/10',
-              path: '#/settings/jobs?status=TEST_DATA_UNDER_REVIEW',
+              path: '#/jobs?status=TEST_DATA_UNDER_REVIEW',
               tooltip: 'View jobs awaiting test result review',
             },
           ].map((stat, idx) => (
@@ -277,7 +277,7 @@ const AnalystDashboard = () => {
                         key={job.id}
                         className="p-4 hover:bg-gray-50/50 transition-colors flex justify-between items-center group cursor-pointer"
                         onClick={() => {
-                          window.location.hash = `/settings/jobs/${encodeId(job.id)}`;
+                          window.location.hash = `/jobs/${encodeId(job.id)}`;
                         }}
                       >
                         <div>
@@ -319,7 +319,7 @@ const AnalystDashboard = () => {
                         key={ticket.id}
                         className="p-4 hover:bg-gray-50/50 transition-colors flex justify-between items-center group cursor-pointer"
                         onClick={() => {
-                          navigate(`/settings/tickets/${ticket.id}`);
+                          navigate(`/tickets/${ticket.id}`);
                         }}
                       >
                         <div>

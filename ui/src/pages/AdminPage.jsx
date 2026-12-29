@@ -39,16 +39,35 @@ import { useToast } from '@/components/ui/use-toast';
 
 import { apiClient } from '@/lib/apiClient';
 
-import { useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '@/contexts/AuthContext';
 import { getSiteContent } from '@/data/config';
 
-const AdminPage = () => {
+const SETTINGS_TABS = new Set([
+  'settings',
+  'users',
+  'system',
+  'clients',
+  'field_tests',
+  'lab_tests',
+  'packages',
+  'sampling',
+  'client_pricing',
+  'organization',
+  'email',
+  'utilities',
+]);
+
+const getPathForTab = (tabName) =>
+  SETTINGS_TABS.has(tabName) ? `/settings/${tabName}` : `/${tabName}`;
+
+const AdminPage = ({ defaultTab, isSettingsRoute = false }) => {
   const { user, loading, logout } = useAuth();
   const siteName = getSiteContent().global?.siteName;
   const { tab, id } = useParams();
+  const location = useLocation();
   const navigate = useNavigate();
-  const currentTab = tab || 'dashboard';
+  const currentTab = tab || defaultTab || (isSettingsRoute ? 'system' : 'dashboard');
   const { canView } = usePermissions();
 
   const URL_TO_VIEW = {
@@ -80,6 +99,20 @@ const AdminPage = () => {
     tickets: VIEWS.TICKETS,
   };
 
+  // Redirect legacy /settings/<non-settings-tab> URLs to clean top-level paths
+  useEffect(() => {
+    if (isSettingsRoute && tab && !SETTINGS_TABS.has(tab)) {
+      if (tab === 'logs') {
+        navigate(`/settings/organization/audit_logs${location.search || ''}`, { replace: true });
+        return;
+      }
+      if (URL_TO_VIEW[tab]) {
+        const suffix = id ? `/${id}` : '';
+        navigate(`/${tab}${suffix}${location.search || ''}`, { replace: true });
+      }
+    }
+  }, [isSettingsRoute, tab, id, location.search, navigate]);
+
   useEffect(() => {
     if (user && !loading) {
       const currentView = URL_TO_VIEW[currentTab];
@@ -98,14 +131,14 @@ const AdminPage = () => {
         ];
         const firstAllowed = orderedTabs.find((t) => canView(URL_TO_VIEW[t]));
         if (firstAllowed) {
-          navigate(`/settings/${firstAllowed}`, { replace: true });
+          navigate(getPathForTab(firstAllowed), { replace: true });
         }
       }
     }
   }, [user, loading, currentTab, canView, navigate]);
 
   const handleTabChange = (value) => {
-    navigate(`/settings/${value}`);
+    navigate(getPathForTab(value));
   };
 
   if (loading)

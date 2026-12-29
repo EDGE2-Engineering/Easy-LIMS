@@ -35,11 +35,67 @@ const router = createHashRouter(
   [
     {
       path: '/',
-      element: <Navigate to="/settings/dashboard" replace />,
+      element: <Navigate to="/dashboard" replace />,
+    },
+    {
+      path: '/dashboard',
+      element: <AdminPage defaultTab="dashboard" />,
+    },
+    {
+      path: '/analyst_dashboard',
+      element: <AdminPage defaultTab="analyst_dashboard" />,
+    },
+    {
+      path: '/accounts_dashboard',
+      element: <AdminPage defaultTab="accounts_dashboard" />,
+    },
+    {
+      path: '/technician_dashboard',
+      element: <AdminPage defaultTab="technician_dashboard" />,
+    },
+    {
+      path: '/mro_dashboard',
+      element: <AdminPage defaultTab="mro_dashboard" />,
+    },
+    {
+      path: '/hr_dashboard',
+      element: <AdminPage defaultTab="hr_dashboard" />,
+    },
+    {
+      path: '/jobs/:id?',
+      element: <AdminPage defaultTab="jobs" />,
+    },
+    {
+      path: '/documents/:id?',
+      element: <AdminPage defaultTab="documents" />,
+    },
+    {
+      path: '/expenses/:id?',
+      element: <AdminPage defaultTab="expenses" />,
+    },
+    {
+      path: '/testing/:id?',
+      element: <AdminPage defaultTab="testing" />,
+    },
+    {
+      path: '/work_log/:id?',
+      element: <AdminPage defaultTab="work_log" />,
+    },
+    {
+      path: '/approvals/:id?',
+      element: <AdminPage defaultTab="approvals" />,
+    },
+    {
+      path: '/my_leaves',
+      element: <AdminPage defaultTab="my_leaves" />,
+    },
+    {
+      path: '/tickets/:id?',
+      element: <AdminPage defaultTab="tickets" />,
     },
     {
       path: '/settings/:tab?/:id?',
-      element: <AdminPage />,
+      element: <AdminPage isSettingsRoute />,
     },
     {
       path: '/doc',

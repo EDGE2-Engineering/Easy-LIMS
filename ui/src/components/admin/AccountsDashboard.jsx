@@ -218,21 +218,21 @@ const AccountsDashboard = () => {
               label: 'Quotations Created',
               value: stats.totalQuotations,
               icon: FileClock,
-              path: '#/settings/documents',
+              path: '#/documents',
               tooltip: 'View all your documents',
             },
             {
               label: 'Invoices Generated',
               value: stats.totalInvoices,
               icon: FileCheck,
-              path: '#/settings/documents',
+              path: '#/documents',
               tooltip: 'View all your documents',
             },
             {
               label: 'Total Billed (My Invoices)',
               value: `₹${stats.totalBilled.toLocaleString()}`,
               icon: TrendingUp,
-              path: '#/settings/documents',
+              path: '#/documents',
               tooltip: 'View all invoices',
             },
           ].map((stat, idx) => (
@@ -292,7 +292,7 @@ const AccountsDashboard = () => {
                       <div
                         key={job.id}
                         className="p-4 hover:bg-gray-50/50 transition-colors flex justify-between items-center group cursor-pointer"
-                        onClick={() => (window.location.hash = `/settings/jobs/${encodeId(job.id)}`)}
+                        onClick={() => (window.location.hash = `/jobs/${encodeId(job.id)}`)}
                       >
                         <div>
                           <p className="text-sm font-bold text-gray-900 group-hover:text-primary transition-colors">
@@ -370,7 +370,7 @@ const AccountsDashboard = () => {
                       variant="ghost"
                       size="sm"
                       className="text-[10px] font-black uppercase tracking-widest text-gray-400 hover:text-primary"
-                      onClick={() => (window.location.hash = '#/settings/documents')}
+                      onClick={() => (window.location.hash = '#/documents')}
                     >
                       View All Documents <ChevronRight className="w-3 h-3 ml-1" />
                     </Button>
@@ -424,7 +424,7 @@ const AccountsDashboard = () => {
             {/* Expenses This Month */}
             <Card
               className="border-none shadow-sm bg-white rounded-3xl overflow-hidden cursor-pointer hover:shadow-md transition-all group"
-              onClick={() => (window.location.hash = '#/settings/expenses')}
+              onClick={() => (window.location.hash = '#/expenses')}
             >
               <CardContent className="p-5">
                 <div className="flex items-start gap-4">
